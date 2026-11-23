@@ -52,6 +52,7 @@ use newmayu::config::parser;
 use newmayu::engine::{Engine, Input, Os, Output};
 use newmayu::help::Help;
 use newmayu::investigate;
+use newmayu::keyboard;
 use newmayu::log_dialog;
 use newmayu::model::{Config, Key, LockMod};
 use newmayu::notify::{HookDll, Mailslot, SyncShare};
@@ -225,6 +226,7 @@ fn reload(tx: &Sender<Event>, symbols: &[String], test_mayu: Option<&Path>) {
     match load_config(symbols, test_mayu) {
         Ok((c, path)) => {
             log!("再読込: {}", path.display());
+            keyboard::set_config(&c);
             let _ = tx.send(Event::Reload(Box::new(c)));
             LOADED.store(true, Ordering::Relaxed);
         }
@@ -612,6 +614,8 @@ fn main() -> ExitCode {
         }
     };
 
+    keyboard::set_config(&config);
+
     let (tx, rx) = channel::<Event>();
     TX.set(tx.clone()).expect("TX は一度だけ設定する");
     TEST_MARK
@@ -686,6 +690,7 @@ fn main() -> ExitCode {
                 Err(e) => log!("{e}"),
             },
             Command::Log => log_dialog::show(),
+            Command::Keyboard => keyboard::show(),
             Command::Pause(p) => {
                 PAUSED.store(p, Ordering::Relaxed);
                 log!("{}", if p { "一時停止" } else { "再開" });

@@ -44,6 +44,8 @@ pub enum Command {
     Pause(bool),
     /// ログダイアログを出す。
     Log,
+    /// キーボードの絵の窓を出す。
+    Keyboard,
     Exit,
 }
 
@@ -69,6 +71,7 @@ const ID_PAUSE: usize = 2;
 const ID_EXIT: usize = 3;
 const ID_SETTING: usize = 4;
 const ID_LOG: usize = 5;
+const ID_KEYBOARD: usize = 6;
 /// 「選択」の項目。`.mayuN` は `ID_SELECT_BEGIN + N`（yamy の `ID_MENUITEM_reloadBegin`）。
 const ID_SELECT_BEGIN: usize = 1000;
 
@@ -236,6 +239,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
                 )
                 .is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_SETTING, w!("設定(&S)...")).is_ok()
+                && AppendMenuW(menu, MF_STRING, ID_KEYBOARD, w!("キーボード(&K)...")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, pause_flags, ID_PAUSE, w!("一時停止")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
@@ -273,6 +277,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
         ID_SETTING => Some(Command::Setting),
         ID_PAUSE => Some(Command::Pause(!paused)),
         ID_LOG => Some(Command::Log),
+        ID_KEYBOARD => Some(Command::Keyboard),
         ID_EXIT => Some(Command::Exit),
         id if id >= ID_SELECT_BEGIN => Some(Command::Select(id - ID_SELECT_BEGIN)),
         _ => None,

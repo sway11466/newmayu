@@ -13,6 +13,9 @@
 //! - `log_dialog`: ログダイアログ（ログの表示・クリア・フォント・詳細）
 //! - `ui`     : タスクトレイのアイコンとメニュー
 //! - `investigate`: 調査用の `&関数`（`&WindowIdentify`・`&InvestigateCommand`）の Win32 側
+//! - `keyboard`: キーボードの絵の窓（割り当てを絵の上に出す。yamy と異なる）
+//! - `keyview`: キーボードの絵に出す中身（キーごとの割り当て。OS 非依存）
+//! - `layout` : キーボードの絵のデータ（キーの位置・大きさ・刻印。OS 非依存）
 //! - `help`   : 案内の窓（`&HelpMessage` / `&HelpVariable`。yamy と異なる）
 
 pub mod config;
@@ -21,6 +24,9 @@ mod dialog;
 pub mod engine;
 pub mod help;
 pub mod investigate;
+pub mod keyboard;
+pub mod keyview;
+pub mod layout;
 pub mod log;
 pub mod log_dialog;
 pub mod model;
