@@ -2,44 +2,57 @@
 
 コードを読んで見つけた、動きを変えずに直せる箇所。各エントリは ゴール／背景／対応／該当 で記す。
 
-## `&関数` の読み取りを関数ごとに分ける
+## やる時期
+
+yamy と見比べる場所に触るものは、yamy と同等の機能が揃ってからやる。触らないものはいつでもやれる。
+
+- `parser.rs` とエンジンは yamy のソースと関数単位で対応させて書いてある。形を変えると見比べにくくなる。
+- 残りの `&関数` が全部入ってからのほうが、どうまとめるのが正しいかが分かる。先にまとめると、後から入る関数が型に合わずにやり直しになりうる。
+- 窓と `main` は yamy と見比べて書いた部分ではない。キーマップ名の読み取りは数行の重複を消すだけ。どちらも機能の比較には響かない。
+- 窓の補助関数は、窓を足すたびに重複が増える。次に窓を足す前にやる価値がある。
+
+## yamy と同等の機能が揃ってから
+
+### `&関数` の読み取りを関数ごとに分ける
 
 - ゴール：`&関数` を 1 つ足すときに読む・書く範囲が、その関数の分だけで済む。
 - 背景：`load_actions_into` が、`&` の後の名前を `if fname.eq_ignore_ascii_case("…")` で順に比べる形で全部の関数を抱えている。引数を読む定型（`load_args` → `Args { … }` → `no_more`）も関数ごとに繰り返している。
 - 対応：未定。
 - 該当：`crates/newmayu/src/config/parser.rs` の `load_actions_into`。
 
-## 関数名の一覧を 1 か所にする
+### 関数名の一覧を 1 か所にする
 
 - ゴール：OS 側で実行する `&関数` の名前を 1 か所に書けば、引数の数と組み立てが両方決まる。
 - 背景：`load_func` は、引数の最大数を決める `match` と、`Func` を組み立てる `match` に同じ名前を書いている。片方だけに足すと `unreachable!` で落ちる。
 - 対応：未定。
 - 該当：`crates/newmayu/src/config/parser.rs` の `load_func`。
 
-## `&Prefix` と `&Keymap` のキーマップ名の読み取りをまとめる
-
-- ゴール：キーマップ名の引数を読む処理が 1 つになっている。
-- 背景：`load_prefix` の前半（`(` とキーマップ名を読み、定義済みか調べる）は `load_keymap_arg` と同じ。`load_keymap_arg` の上には `load_func` の説明コメントが残っている。
-- 対応：未定。
-- 該当：`crates/newmayu/src/config/parser.rs` の `load_prefix`、`load_keymap_arg`。
-
-## 窓の補助関数をまとめる
-
-- ゴール：窓を 1 つ足すときに、DPI の換算・文字列の変換・マウスの座標・フォントの作成と破棄・窓に結び付ける状態を書き写さずに済む。
-- 背景：`scale`、`wide`、`point_of`、`track_leave` が案内の窓とキーボードの絵の窓で同じ中身。`Fonts` もフォント名と大きさのほかは同じ。`send` はキーボードの絵の窓とログダイアログで同じ。窓に状態を結び付ける処理（`GWLP_USERDATA` に `Box` のポインタを置く）は `dialog.rs` にあるが、案内の窓とトレイは自分で書いている。
-- 対応：未定。
-- 該当：`crates/newmayu/src/help.rs`、`keyboard.rs`、`log_dialog.rs`、`ui.rs`、`dialog.rs`。
-
-## エンジンの「押したときだけ本体へ渡す」をまとめる
+### エンジンの「押したときだけ本体へ渡す」をまとめる
 
 - ゴール：押したときに本体へ渡すだけの動作を足すとき、渡すものだけを書けば済む。
 - 背景：`generate_action_events` に `if edge == Edge::Down { os.output(…) }` の形が並んでいる（`Func`、`HelpMessage`、`ShellExecute`、`MayuDialog`、`LogClear`、`InvestigateCommand`、`LoadSetting`、`DescribeBindings`、`HelpVariable`）。
 - 対応：未定。
 - 該当：`crates/newmayu/src/engine.rs` の `generate_action_events`。
 
-## `main` を段ごとに分ける
+## いつでも
+
+### 窓の補助関数をまとめる
+
+- ゴール：窓を 1 つ足すときに、DPI の換算・文字列の変換・マウスの座標・フォントの作成と破棄・窓に結び付ける状態を書き写さずに済む。
+- 背景：`scale`、`wide`、`point_of`、`track_leave` が案内の窓とキーボードの絵の窓で同じ中身。`Fonts` もフォント名と大きさのほかは同じ。`send` はキーボードの絵の窓とログダイアログで同じ。窓に状態を結び付ける処理（`GWLP_USERDATA` に `Box` のポインタを置く）は `dialog.rs` にあるが、案内の窓とトレイは自分で書いている。
+- 対応：未定。
+- 該当：`crates/newmayu/src/help.rs`、`keyboard.rs`、`log_dialog.rs`、`ui.rs`、`dialog.rs`。
+
+### `main` を段ごとに分ける
 
 - ゴール：起動の各段（引数、ログ、設定の読み込み、通知の受け口、エンジン、フック、トレイ、後始末）とトレイのメニューの処理を、それぞれ別に読める。
 - 背景：`main` が起動から終了までとトレイのメニューの処理を 1 つの関数で持っている。`Ini::beside_exe()` で `yamy.ini` を開き、失敗をログに出す形も `main.rs` の中で繰り返している。
 - 対応：未定。
 - 該当：`crates/newmayu/src/main.rs` の `main`、`load_setting`。
+
+### `&Prefix` と `&Keymap` のキーマップ名の読み取りをまとめる
+
+- ゴール：キーマップ名の引数を読む処理が 1 つになっている。
+- 背景：`load_prefix` の前半（`(` とキーマップ名を読み、定義済みか調べる）は `load_keymap_arg` と同じ。`load_keymap_arg` の上には `load_func` の説明コメントが残っている。
+- 対応：未定。
+- 該当：`crates/newmayu/src/config/parser.rs` の `load_prefix`、`load_keymap_arg`。
