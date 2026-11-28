@@ -3876,6 +3876,91 @@ key A = &Prefix(Sub, yes)"
         assert!(e.message.contains("文字コード"), "{e}");
     }
 
+    #[test]
+    fn include_of_itself_stops_at_the_depth_limit() {
+        // include "loop.mayu"（自分自身）
+        let e = load_files(
+            "include-loop",
+            &[("loop.mayu", b"include \"loop.mayu\"\n")],
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.message.contains("include が 16 段を超えた"), "{e}");
+    }
+
+    // ---- 同梱の .mayu を読ませる（Medium） --------------------------------------
+
+    /// 同梱の `dot.mayu` を、同梱の `yamy.ini` の設定が渡すシンボルで読む。
+    fn load_shipped(symbols: &[&str]) -> Config {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../installer/files/dot.mayu");
+        let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
+        match load(&path, &symbols) {
+            Ok(c) => c,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// `default.mayu` の `window Notepad` があるか（`default.mayu` を読んだ印）。
+    fn has_notepad(c: &Config) -> bool {
+        c.keymaps.iter().any(|k| k.name == "Notepad")
+    }
+
+    #[test]
+    fn shipped_104_emacs_setting_is_read() {
+        // .mayu0: -DUSE104;-DUSEdefault
+        let c = load_shipped(&["USE104", "USEdefault"]);
+        assert!(has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_104_as_109_emacs_setting_is_read() {
+        // .mayu1: -DUSE104;-DUSEdefault;-DUSE109on104
+        let c = load_shipped(&["USE104", "USEdefault", "USE109on104"]);
+        assert!(has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_104_setting_is_read() {
+        // .mayu2: -DUSE104
+        let c = load_shipped(&["USE104"]);
+        assert!(!has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_104_as_109_setting_is_read() {
+        // .mayu3: -DUSE104;-DUSE109on104
+        let c = load_shipped(&["USE104", "USE109on104"]);
+        assert!(!has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_109_emacs_setting_is_read() {
+        // .mayu4: -DUSE109;-DUSEdefault
+        let c = load_shipped(&["USE109", "USEdefault"]);
+        assert!(has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_109_as_104_emacs_setting_is_read() {
+        // .mayu5: -DUSE109;-DUSEdefault;-DUSE104on109
+        let c = load_shipped(&["USE109", "USEdefault", "USE104on109"]);
+        assert!(has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_109_setting_is_read() {
+        // .mayu6: -DUSE109
+        let c = load_shipped(&["USE109"]);
+        assert!(!has_notepad(&c));
+    }
+
+    #[test]
+    fn shipped_109_as_104_setting_is_read() {
+        // .mayu7: -DUSE109;-DUSE104on109
+        let c = load_shipped(&["USE109", "USE104on109"]);
+        assert!(!has_notepad(&c));
+    }
+
     // ---- def key のスキャンコード ----------------------------------------------
 
     #[test]

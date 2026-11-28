@@ -2510,4 +2510,15 @@ mod tests {
         let mut e = engine(config, vec![global]);
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
     }
+
+    #[test]
+    fn keymap_that_refers_to_itself_stops_at_the_recursion_limit() {
+        // keymap Global = &Keymap(Global)
+        let (config, mut global) = base();
+        global.default_actions = vec![Action::Keymap(GLOBAL)];
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(A)), vec![]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![]);
+    }
 }

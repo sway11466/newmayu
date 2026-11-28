@@ -1040,3 +1040,435 @@ impl Config {
         &self.keymaps[id.0]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Key = Key::plain(0x1e);
+    const B: Key = Key::plain(0x30);
+    const H: Key = Key::plain(0x23);
+    const L_CONTROL: Key = Key::plain(0x1d);
+    /// `def key Pause = E1-0x1d 0x45`
+    const PAUSE_1: Key = Key::new(ScanPrefix::E1, 0x1d);
+    const PAUSE_2: Key = Key::plain(0x45);
+
+    const SHIFT: ModState = ModState(1 << 0);
+    const CONTROL: ModState = ModState(1 << 2);
+    const SHIFT_CONTROL: ModState = ModState((1 << 0) | (1 << 2));
+
+    fn lock(m: LockMod) -> LockState {
+        let mut s = LockState::empty();
+        s.set(m, true);
+        s
+    }
+
+    // ---- Key ----------------------------------------------------------------
+
+    #[test]
+    fn key_of_no_scan_codes_is_refused() {
+        assert_eq!(Key::from_codes(&[]), None);
+    }
+
+    #[test]
+    fn key_of_five_scan_codes_is_refused() {
+        let c = ScanCode::new(ScanPrefix::None, 0x1e);
+        assert_eq!(Key::from_codes(&[c, c, c, c, c]), None);
+    }
+
+    #[test]
+    fn concat_appends_the_scan_codes() {
+        let pause = PAUSE_1.concat(PAUSE_2).unwrap();
+        assert_eq!(
+            pause.codes(),
+            [
+                ScanCode::new(ScanPrefix::E1, 0x1d),
+                ScanCode::new(ScanPrefix::None, 0x45)
+            ]
+        );
+    }
+
+    #[test]
+    fn concat_beyond_four_scan_codes_is_refused() {
+        let four = A.concat(A).unwrap().concat(A).unwrap().concat(A).unwrap();
+        assert_eq!(four.concat(A), None);
+    }
+
+    #[test]
+    fn key_starts_with_its_leading_scan_codes() {
+        let pause = PAUSE_1.concat(PAUSE_2).unwrap();
+        assert!(pause.starts_with(PAUSE_1));
+        assert!(pause.starts_with(pause));
+        assert!(!pause.starts_with(PAUSE_2));
+    }
+
+    // ---- ModSpec ------------------------------------------------------------
+
+    #[test]
+    fn mod_spec_none_matches_only_when_nothing_is_pressed() {
+        // key A = …
+        assert!(ModSpec::none().matches(ModState::empty()));
+        assert!(!ModSpec::none().matches(CONTROL));
+    }
+
+    #[test]
+    fn mod_spec_with_requires_the_modifier() {
+        // key C-A = …
+        let spec = ModSpec::none().with(BasicMod::Control);
+        assert!(spec.matches(CONTROL));
+        assert!(!spec.matches(ModState::empty()));
+        assert!(!spec.matches(SHIFT_CONTROL));
+    }
+
+    #[test]
+    fn mod_spec_dontcare_ignores_the_modifier() {
+        // key *S-C-A = …
+        let spec = ModSpec::none()
+            .with(BasicMod::Control)
+            .dontcare(BasicMod::Shift);
+        assert!(spec.matches(CONTROL));
+        assert!(spec.matches(SHIFT_CONTROL));
+    }
+
+    #[test]
+    fn mod_spec_any_matches_everything() {
+        // key *A = …
+        assert!(ModSpec::any().matches(ModState::empty()));
+        assert!(ModSpec::any().matches(SHIFT_CONTROL));
+    }
+
+    #[test]
+    fn mod_spec_without_requires_the_modifier_released() {
+        // key *~C-A = …
+        let spec = ModSpec::any().without(BasicMod::Control);
+        assert!(spec.matches(SHIFT));
+        assert!(!spec.matches(SHIFT_CONTROL));
+    }
+
+    #[test]
+    fn mod_spec_apply_overrides_what_it_cares_about() {
+        // def subst … = *S-~C-…: Shift は入力のまま、Control は離す、他は離す
+        let spec = ModSpec::none().dontcare(BasicMod::Shift);
+        assert_eq!(spec.apply(SHIFT_CONTROL), SHIFT);
+        // S- を書けば押す
+        let spec = ModSpec::any().with(BasicMod::Shift);
+        assert_eq!(spec.apply(CONTROL), SHIFT_CONTROL);
+    }
+
+    #[test]
+    fn mod_spec_add_fills_dontcare_from_the_other() {
+        // key C-A = *B: 出力の B には入力時の Control が乗る
+        let event = ModSpec::from_state(CONTROL);
+        let filled = ModSpec::any().add(event);
+        assert_eq!(filled, ModSpec::none().with(BasicMod::Control));
+    }
+
+    #[test]
+    fn mod_spec_add_keeps_what_it_cares_about() {
+        // key C-A = B: 出力の B に Control は乗らない
+        let event = ModSpec::from_state(CONTROL);
+        assert_eq!(ModSpec::none().add(event), ModSpec::none());
+    }
+
+    #[test]
+    fn mod_spec_add_leaves_dontcare_where_both_are_dontcare() {
+        let event = ModSpec::none().dontcare(BasicMod::Control);
+        let filled = ModSpec::any().add(event);
+        assert_eq!(filled, ModSpec::none().dontcare(BasicMod::Control));
+    }
+
+    // ---- EdgeSpec / LockSpec ------------------------------------------------
+
+    #[test]
+    fn edge_spec_matches_its_own_edge() {
+        // key A / key D-A / key U-A
+        assert!(EdgeSpec::Both.matches(Edge::Down));
+        assert!(EdgeSpec::Both.matches(Edge::Up));
+        assert!(EdgeSpec::Down.matches(Edge::Down));
+        assert!(!EdgeSpec::Down.matches(Edge::Up));
+        assert!(EdgeSpec::Up.matches(Edge::Up));
+        assert!(!EdgeSpec::Up.matches(Edge::Down));
+    }
+
+    #[test]
+    fn assignment_default_does_not_match_while_composing() {
+        // key A = B は IME の変換中には効かない。IME がオンなだけなら効く
+        let spec = LockSpec::assign_default();
+        assert!(spec.matches(LockState::empty()));
+        assert!(spec.matches(lock(LockMod::ImeLock)));
+        assert!(!spec.matches(lock(LockMod::ImeComp)));
+    }
+
+    #[test]
+    fn lock_spec_with_requires_the_lock() {
+        // key IL-A = …
+        let spec = LockSpec::any().with(LockMod::ImeLock);
+        assert!(spec.matches(lock(LockMod::ImeLock)));
+        assert!(!spec.matches(LockState::empty()));
+    }
+
+    #[test]
+    fn lock_spec_apply_overrides_what_it_cares_about() {
+        // def subst … = ~IL-…: IME のオンは消し、他は入力のまま
+        let spec = LockSpec::any().without(LockMod::ImeLock);
+        let mut state = lock(LockMod::ImeLock);
+        state.set(LockMod::NumLock, true);
+        assert_eq!(spec.apply(state), lock(LockMod::NumLock));
+    }
+
+    // ---- WindowMatch --------------------------------------------------------
+
+    #[test]
+    fn window_matches_a_part_of_the_class_ignoring_case() {
+        // window W /notepad/
+        let w = WindowMatch::new("notepad", None, WindowOp::And).unwrap();
+        assert!(w.matches("NOTEPAD.EXE:Notepad:Edit", "無題"));
+        assert!(!w.matches("explorer.exe:CabinetWClass", "notepad"));
+    }
+
+    #[test]
+    fn window_with_and_needs_both_class_and_title() {
+        // window W ( /notepad/ && /memo/ )
+        let w = WindowMatch::new("notepad", Some("memo"), WindowOp::And).unwrap();
+        assert!(w.matches("notepad.exe:Notepad", "memo.txt"));
+        assert!(!w.matches("notepad.exe:Notepad", "other.txt"));
+        assert!(!w.matches("explorer.exe", "memo.txt"));
+    }
+
+    #[test]
+    fn window_with_or_needs_either_class_or_title() {
+        // window W ( /notepad/ || /memo/ )
+        let w = WindowMatch::new("notepad", Some("memo"), WindowOp::Or).unwrap();
+        assert!(w.matches("notepad.exe:Notepad", "other.txt"));
+        assert!(w.matches("explorer.exe", "memo.txt"));
+        assert!(!w.matches("explorer.exe", "other.txt"));
+    }
+
+    #[test]
+    fn window_any_matches_every_window() {
+        assert!(WindowMatch::any().matches("", ""));
+        assert!(WindowMatch::any().matches("notepad.exe:Notepad", "memo.txt"));
+    }
+
+    #[test]
+    fn window_with_broken_regex_is_refused_with_the_regex() {
+        // window W /(/
+        let e = WindowMatch::new("(", None, WindowOp::And).unwrap_err();
+        assert!(e.starts_with("/(/: "), "{e}");
+    }
+
+    // ---- EventKind / Gravity ------------------------------------------------
+
+    #[test]
+    fn event_is_found_by_name_ignoring_case() {
+        // event Before-Key-Down = …
+        assert_eq!(
+            EventKind::by_name("Before-Key-Down"),
+            Some(EventKind::BeforeKeyDown)
+        );
+        assert_eq!(EventKind::by_name("before-key"), None);
+    }
+
+    #[test]
+    fn north_west_is_north_and_west() {
+        assert!(Gravity::NorthWest.north());
+        assert!(Gravity::NorthWest.west());
+        assert!(!Gravity::NorthWest.south());
+        assert!(!Gravity::NorthWest.east());
+    }
+
+    #[test]
+    fn center_is_no_side() {
+        assert!(!Gravity::Center.north());
+        assert!(!Gravity::Center.south());
+        assert!(!Gravity::Center.east());
+        assert!(!Gravity::Center.west());
+    }
+
+    // ---- Keymap -------------------------------------------------------------
+
+    #[test]
+    fn later_assignment_is_searched_first() {
+        // key *A = B / key A = H
+        let mut km = Keymap::global();
+        km.assign(
+            A,
+            ModSpec::any(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+        km.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(H)],
+        );
+
+        let found = km
+            .search(A, ModState::empty(), LockState::empty(), Edge::Down)
+            .unwrap();
+
+        assert_eq!(found.actions, vec![Action::key(H)]);
+    }
+
+    #[test]
+    fn search_skips_assignments_whose_modifiers_do_not_match() {
+        // key *A = B / key A = H で C-A を引く
+        let mut km = Keymap::global();
+        km.assign(
+            A,
+            ModSpec::any(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+        km.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(H)],
+        );
+
+        let found = km
+            .search(A, CONTROL, LockState::empty(), Edge::Down)
+            .unwrap();
+
+        assert_eq!(found.actions, vec![Action::key(B)]);
+    }
+
+    #[test]
+    fn search_finds_nothing_for_an_unassigned_key() {
+        let km = Keymap::global();
+        assert_eq!(
+            km.search(A, ModState::empty(), LockState::empty(), Edge::Down),
+            None
+        );
+    }
+
+    #[test]
+    fn modifier_key_is_registered_once() {
+        // mod control += LControl を 2 回
+        let mut km = Keymap::global();
+        km.add_mod_key(BasicMod::Control, L_CONTROL);
+        km.add_mod_key(BasicMod::Control, L_CONTROL);
+        assert_eq!(km.mod_keys[BasicMod::Control.index()], vec![L_CONTROL]);
+    }
+
+    #[test]
+    fn modifier_of_tells_which_modifier_the_key_is() {
+        // mod control += LControl
+        let mut km = Keymap::global();
+        km.add_mod_key(BasicMod::Control, L_CONTROL);
+        assert_eq!(km.modifier_of(L_CONTROL), Some(BasicMod::Control));
+        assert_eq!(km.modifier_of(A), None);
+    }
+
+    #[test]
+    fn one_shot_modifier_key_is_also_a_modifier_key() {
+        // mod control = !!LControl
+        let mut km = Keymap::global();
+        km.add_one_shot_mod_key(BasicMod::Control, L_CONTROL);
+        assert_eq!(km.modifier_of(L_CONTROL), Some(BasicMod::Control));
+        assert!(km.is_one_shot(BasicMod::Control, L_CONTROL));
+        assert!(!km.is_one_shot(BasicMod::Shift, L_CONTROL));
+    }
+
+    #[test]
+    fn event_is_none_until_set() {
+        // event prefixed = A
+        let mut km = Keymap::global();
+        assert_eq!(km.event(EventKind::Prefixed), None);
+        km.set_event(EventKind::Prefixed, vec![Action::key(A)]);
+        assert_eq!(
+            km.event(EventKind::Prefixed),
+            Some([Action::key(A)].as_slice())
+        );
+        assert_eq!(km.event(EventKind::AfterKeyUp), None);
+    }
+
+    // ---- Config -------------------------------------------------------------
+
+    #[test]
+    fn key_name_is_the_name_given_by_def_key() {
+        // def key A = 0x1e
+        let mut config = Config::new(Vec::new());
+        config.key_names = vec![(A, "A".into())];
+        assert_eq!(config.key_name(A), "A");
+    }
+
+    #[test]
+    fn waits_for_more_only_on_the_leading_part_of_a_longer_key() {
+        // def key Pause = E1-0x1d 0x45 / def key A = 0x1e
+        let pause = PAUSE_1.concat(PAUSE_2).unwrap();
+        let mut config = Config::new(Vec::new());
+        config.keys = vec![pause, A];
+        assert!(config.waits_for_more(PAUSE_1));
+        assert!(!config.waits_for_more(pause));
+        assert!(!config.waits_for_more(A));
+        assert!(!config.waits_for_more(B));
+    }
+
+    fn subst(key: Key, edge: EdgeSpec, to_key: Key) -> Subst {
+        Subst {
+            key,
+            mods: ModSpec::any(),
+            edge,
+            locks: LockSpec::any(),
+            to_key,
+            to_mods: ModSpec::any(),
+            to_locks: LockSpec::any(),
+        }
+    }
+
+    #[test]
+    fn substitute_follows_the_edge() {
+        // def subst D-*A = *B
+        let mut config = Config::new(Vec::new());
+        config.substs = vec![subst(A, EdgeSpec::Down, B)];
+        assert_eq!(
+            config
+                .substitute(A, ModState::empty(), LockState::empty(), Edge::Down)
+                .map(|s| s.to_key),
+            Some(B)
+        );
+        assert_eq!(
+            config.substitute(A, ModState::empty(), LockState::empty(), Edge::Up),
+            None
+        );
+    }
+
+    #[test]
+    fn substitute_takes_the_first_in_the_list() {
+        let mut config = Config::new(Vec::new());
+        config.substs = vec![subst(A, EdgeSpec::Both, B), subst(A, EdgeSpec::Both, H)];
+        assert_eq!(
+            config
+                .substitute(A, ModState::empty(), LockState::empty(), Edge::Down)
+                .map(|s| s.to_key),
+            Some(B)
+        );
+    }
+
+    #[test]
+    fn focus_keymaps_lists_matching_windows_from_the_last_defined() {
+        // window Note /notepad/ / keymap Sub / window Edit /:Edit$/
+        let mut note = Keymap::new("Note", Some(KeymapId(0)));
+        note.window = Some(WindowMatch::new("notepad", None, WindowOp::And).unwrap());
+        let sub = Keymap::new("Sub", Some(KeymapId(0)));
+        let mut edit = Keymap::new("Edit", Some(KeymapId(0)));
+        edit.window = Some(WindowMatch::new(":Edit$", None, WindowOp::And).unwrap());
+        let config = Config::new(vec![Keymap::global(), note, sub, edit]);
+
+        assert_eq!(
+            config.focus_keymaps("notepad.exe:Notepad:Edit", "無題"),
+            vec![KeymapId(3), KeymapId(1), KeymapId(0)]
+        );
+        assert_eq!(
+            config.focus_keymaps("explorer.exe:CabinetWClass", ""),
+            vec![KeymapId(0)]
+        );
+    }
+}

@@ -730,4 +730,305 @@ mod tests {
             ]
         );
     }
+
+    fn f(func: Func) -> String {
+        t(&Action::Func(func))
+    }
+
+    #[test]
+    fn window_functions_are_written_with_their_arguments() {
+        assert_eq!(
+            f(Func::WindowRaise(Target::Overlapped)),
+            "&WindowRaise(overlapped) "
+        );
+        assert_eq!(f(Func::WindowLower(Target::Mdi)), "&WindowLower(mdi) ");
+        assert_eq!(
+            f(Func::WindowMinimize(Target::Overlapped)),
+            "&WindowMinimize(overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowMaximize(Target::Overlapped)),
+            "&WindowMaximize(overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowHMaximize(Target::Overlapped)),
+            "&WindowHMaximize(overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowVMaximize(Target::Overlapped)),
+            "&WindowVMaximize(overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowMoveVisibly(Target::Overlapped)),
+            "&WindowMoveVisibly(overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowClose(Target::Overlapped)),
+            "&WindowClose(overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowMove {
+                dx: 10,
+                dy: -20,
+                target: Target::Overlapped
+            }),
+            "&WindowMove(10, -20, overlapped) "
+        );
+        assert_eq!(
+            f(Func::WindowResizeTo {
+                width: 640,
+                height: 0,
+                target: Target::Mdi
+            }),
+            "&WindowResizeTo(640, 0, mdi) "
+        );
+        assert_eq!(f(Func::WindowSetAlpha(80)), "&WindowSetAlpha(80) ");
+        assert_eq!(f(Func::MouseMove { dx: 1, dy: -1 }), "&MouseMove(1, -1) ");
+        assert_eq!(f(Func::MouseWheel(-120)), "&MouseWheel(-120) ");
+    }
+
+    #[test]
+    fn functions_without_arguments_are_written_by_name_only() {
+        assert_eq!(f(Func::WindowToggleTopMost), "&WindowToggleTopMost");
+        assert_eq!(f(Func::WindowRedraw), "&WindowRedraw");
+        assert_eq!(f(Func::Recenter), "&Recenter");
+        assert_eq!(f(Func::WindowIdentify), "&WindowIdentify");
+        assert_eq!(f(Func::Undefined), "&Undefined");
+        assert_eq!(f(Func::ClipboardUpcaseWord), "&ClipboardUpcaseWord");
+        assert_eq!(f(Func::ClipboardDowncaseWord), "&ClipboardDowncaseWord");
+        assert_eq!(t(&Action::Default), "&Default");
+        assert_eq!(t(&Action::KeymapParent), "&KeymapParent");
+        assert_eq!(t(&Action::OtherWindowClass), "&OtherWindowClass");
+        assert_eq!(t(&Action::KeymapWindow), "&KeymapWindow");
+        assert_eq!(t(&Action::Ignore), "&Ignore");
+        assert_eq!(t(&Action::EmacsEditKillLineFunc), "&EmacsEditKillLineFunc");
+        assert_eq!(t(&Action::LogClear), "&LogClear");
+        assert_eq!(t(&Action::InvestigateCommand), "&InvestigateCommand");
+        assert_eq!(t(&Action::DescribeBindings), "&DescribeBindings");
+    }
+
+    #[test]
+    fn engine_functions_are_written_with_their_arguments() {
+        assert_eq!(t(&Action::Keymap(KeymapId(1))), "&Keymap(Sub) ");
+        assert_eq!(
+            t(&Action::Variable { mag: 10, inc: -1 }),
+            "&Variable(10, -1) "
+        );
+        assert_eq!(
+            t(&Action::HelpVariable("n".into())),
+            "&HelpVariable(\"n\") "
+        );
+        assert_eq!(
+            t(&Action::LoadSetting("work".into())),
+            "&LoadSetting(\"work\") "
+        );
+        assert_eq!(
+            t(&Action::EditNextModifier(
+                ModSpec::any().with(BasicMod::Control),
+                LockSpec::any()
+            )),
+            "&EditNextModifier(C-) "
+        );
+        assert_eq!(
+            kill_line_pred_text("$Seq1", "$Seq2"),
+            "&EmacsEditKillLinePred($Seq1, $Seq2) "
+        );
+    }
+
+    #[test]
+    fn output_key_is_written_with_its_modifiers() {
+        // key … = C-A
+        assert_eq!(
+            t(&Action::key_with(
+                A,
+                ModSpec::none().with(BasicMod::Control)
+            )),
+            "C-A"
+        );
+    }
+
+    fn move_to(gravity: Gravity) -> String {
+        f(Func::WindowMoveTo {
+            gravity,
+            dx: 0,
+            dy: 0,
+            target: Target::Overlapped,
+        })
+    }
+
+    #[test]
+    fn gravity_is_written_as_compass_letters() {
+        assert_eq!(
+            move_to(Gravity::Center),
+            "&WindowMoveTo(C, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::North),
+            "&WindowMoveTo(N, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::East),
+            "&WindowMoveTo(E, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::West),
+            "&WindowMoveTo(W, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::South),
+            "&WindowMoveTo(S, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::NorthEast),
+            "&WindowMoveTo(NE, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::SouthWest),
+            "&WindowMoveTo(SW, 0, 0, overlapped) "
+        );
+        assert_eq!(
+            move_to(Gravity::SouthEast),
+            "&WindowMoveTo(SE, 0, 0, overlapped) "
+        );
+    }
+
+    fn post_to(to: ToWindow) -> String {
+        f(Func::PostMessage {
+            to,
+            message: 16,
+            wparam: 0,
+            lparam: 0,
+        })
+    }
+
+    #[test]
+    fn post_message_destination_is_written_by_name() {
+        assert_eq!(
+            post_to(ToWindow::Itself),
+            "&PostMessage(toItself, 16, 0, 0) "
+        );
+        assert_eq!(
+            post_to(ToWindow::Parent),
+            "&PostMessage(toParentWindow, 16, 0, 0) "
+        );
+        assert_eq!(
+            post_to(ToWindow::Overlapped),
+            "&PostMessage(toOverlappedWindow, 16, 0, 0) "
+        );
+    }
+
+    fn dialog(show: ShowCommand) -> String {
+        t(&Action::MayuDialog(show))
+    }
+
+    #[test]
+    fn show_command_is_written_by_name() {
+        assert_eq!(dialog(ShowCommand::Hide), "&MayuDialog(log, hide) ");
+        assert_eq!(dialog(ShowCommand::Maximize), "&MayuDialog(log, maximize) ");
+        assert_eq!(dialog(ShowCommand::Minimize), "&MayuDialog(log, minimize) ");
+        assert_eq!(dialog(ShowCommand::Restore), "&MayuDialog(log, restore) ");
+        assert_eq!(
+            dialog(ShowCommand::ShowDefault),
+            "&MayuDialog(log, showDefault) "
+        );
+        assert_eq!(
+            dialog(ShowCommand::ShowMaximized),
+            "&MayuDialog(log, showMaximized) "
+        );
+        assert_eq!(
+            dialog(ShowCommand::ShowMinimized),
+            "&MayuDialog(log, showMinimized) "
+        );
+        assert_eq!(
+            dialog(ShowCommand::ShowMinNoActive),
+            "&MayuDialog(log, showMinNoActive) "
+        );
+        assert_eq!(dialog(ShowCommand::ShowNA), "&MayuDialog(log, showNA) ");
+        assert_eq!(
+            dialog(ShowCommand::ShowNoActivate),
+            "&MayuDialog(log, showNoActivate) "
+        );
+        assert_eq!(
+            dialog(ShowCommand::ShowNormal),
+            "&MayuDialog(log, showNormal) "
+        );
+    }
+
+    #[test]
+    fn vk_released_only_is_marked_with_u() {
+        // &VK(U-RETURN)
+        assert_eq!(
+            t(&Action::Vk {
+                vk: 0x0d,
+                extended: false,
+                down: false,
+                up: true
+            }),
+            "&VK(U-RETURN) "
+        );
+    }
+
+    #[test]
+    fn quoted_escapes_control_characters() {
+        assert_eq!(quoted("a\u{7}b"), "\"a\\ab\"");
+        assert_eq!(quoted("a\u{c}b"), "\"a\\fb\"");
+        assert_eq!(quoted("a\rb"), "\"a\\rb\"");
+        assert_eq!(quoted("a\tb"), "\"a\\tb\"");
+        assert_eq!(quoted("a\u{b}b"), "\"a\\vb\"");
+        assert_eq!(quoted("a\u{1}b"), "\"a\\x0001b\"");
+    }
+
+    /// `window W …` だけの設定で、先頭の行（見出し）を返す。
+    fn head_of(window: WindowMatch) -> String {
+        let mut win = Keymap::new("W", None);
+        win.window = Some(window);
+        let config = Config::new(vec![win]);
+        describe(&config, &[KeymapId(0)]).remove(0)
+    }
+
+    #[test]
+    fn window_with_class_and_title_is_written_with_and() {
+        // window W ( /notepad/ && /memo/ )
+        assert_eq!(
+            head_of(WindowMatch::new("notepad", Some("memo"), WindowOp::And).unwrap()),
+            "window W ( /notepad/ && /memo/ ) = &KeymapParent "
+        );
+    }
+
+    #[test]
+    fn window_with_class_or_title_is_written_with_or() {
+        // window W ( /notepad/ || /memo/ )
+        assert_eq!(
+            head_of(WindowMatch::new("notepad", Some("memo"), WindowOp::Or).unwrap()),
+            "window W ( /notepad/ || /memo/ ) = &KeymapParent "
+        );
+    }
+
+    #[test]
+    fn keymap_without_window_is_written_as_keymap() {
+        // keymap K
+        let config = Config::new(vec![Keymap::new("K", None)]);
+        assert_eq!(
+            describe(&config, &[KeymapId(0)]),
+            ["keymap K = &KeymapParent ", "", ""]
+        );
+    }
+
+    #[test]
+    fn one_shot_modifier_key_is_marked() {
+        // mod shift = !!A
+        let mut global = Keymap::global();
+        global.add_one_shot_mod_key(BasicMod::Shift, A);
+        let mut config = Config::new(vec![global]);
+        config.key_names = vec![(A, "A".into())];
+        assert_eq!(
+            describe(&config, &[KeymapId(0)]),
+            [
+                "window Global ( /.*/ || /.*/ ) = &OtherWindowClass ",
+                " mod Shift\t= !!A ",
+                "",
+                "",
+            ]
+        );
+    }
 }
