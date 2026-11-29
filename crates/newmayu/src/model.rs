@@ -536,6 +536,11 @@ pub enum Action {
     /// `&Sync`: ここまでに出したキーがフォーカス窓で処理されるのを待つ。押したときだけ。
     /// コンソール窓では待たない（yamy と同じ）。
     Sync,
+    /// `&KeymapPrevPrefix(N)`: N 回前の `&Prefix` を実行したときのキーマップで引き直す。
+    /// N が 0 以下か、そこまで `&Prefix` を重ねていなければ何もしない。
+    KeymapPrevPrefix(i32),
+    /// `&CancelPrefix`: `&Prefix` で次の 1 キーを待っている状態を解く。押しでも離しでも。
+    CancelPrefix,
     /// `&Wait(ミリ秒)`: その時間だけ止まる。押したときだけ。
     /// 0 未満か 5000 を超えるなら止まらない（yamy と同じ）。
     Wait(i32),

@@ -365,6 +365,8 @@ pub fn action_text(
         Action::EmacsEditKillLineFunc => "&EmacsEditKillLineFunc".to_string(),
         Action::EmacsEditKillLinePred { .. } => kill_line_pred_text("$", "$"),
         Action::Sync => "&Sync".to_string(),
+        Action::KeymapPrevPrefix(n) => func("KeymapPrevPrefix", &[n.to_string()]),
+        Action::CancelPrefix => "&CancelPrefix".to_string(),
         Action::Wait(ms) => func("Wait", &[ms.to_string()]),
         Action::ClipboardCopy(text) => func("ClipboardCopy", &[quoted(text)]),
         Action::HelpMessage(text) => {
@@ -817,6 +819,8 @@ mod tests {
             "&Variable(10, -1) "
         );
         assert_eq!(t(&Action::Wait(100)), "&Wait(100) ");
+        assert_eq!(t(&Action::KeymapPrevPrefix(2)), "&KeymapPrevPrefix(2) ");
+        assert_eq!(t(&Action::CancelPrefix), "&CancelPrefix");
         assert_eq!(
             t(&Action::ClipboardCopy("abc".into())),
             "&ClipboardCopy(\"abc\") "

@@ -17,7 +17,7 @@
 //! `def key` に無いキーは yamy と同じく捨てる。
 //! `def subst` で引くキーが押しと離しで変わったとき（`def subst D-A = B` など）も yamy と同じく引き直す。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{
     Action, BasicMod, Config, Edge, EdgeSpec, EventKind, Func, HelpText, Key, KeymapId, LockMod,
@@ -105,6 +105,9 @@ const MAX_KEYMAP_RECURSION: usize = 64;
 /// `&Wait` で待てる上限（ミリ秒）。yamy と同じ 5 秒。
 const WAIT_MAX_MS: u32 = 5000;
 
+/// `&KeymapPrevPrefix` 用に覚えておくキーマップの数（yamy の `MAX_KEYMAP_PREFIX_HISTORY`）。
+const MAX_KEYMAP_PREFIX_HISTORY: usize = 64;
+
 /// 1 キーの処理中に持ち回る値（yamy の `Engine::Current`）。
 #[derive(Clone, Copy)]
 struct Current {
@@ -154,6 +157,9 @@ pub struct Engine {
     current: KeymapId,
     /// `&Prefix` を受けて次の 1 キーを待っている。
     is_prefix: bool,
+    /// `&Prefix` を実行したときのキーマップ。古い順（yamy の `m_keymapPrefixHistory`）。
+    /// フォーカスが移ると消える。
+    prefix_history: VecDeque<KeymapId>,
     /// 待っているあいだ修飾キーを真のモディファイヤにする（yamy の `m_doesIgnoreModifierForPrefix`）。
     ignore_mods_for_prefix: bool,
     /// `&EditNextModifier` の修飾。待っているあいだのキーにこれを重ねる（yamy の `m_modifierForNextKey`）。
@@ -194,6 +200,7 @@ impl Engine {
             focus_is_console: false,
             current,
             is_prefix: false,
+            prefix_history: VecDeque::new(),
             ignore_mods_for_prefix: false,
             edit_next: None,
             variable: 0,
@@ -237,6 +244,7 @@ impl Engine {
         self.focus = focus;
         self.focus_hwnd = hwnd;
         self.is_prefix = false;
+        self.prefix_history.clear();
         self.current = self.root();
     }
 
@@ -577,6 +585,11 @@ impl Engine {
             }
             Action::Prefix(target, ignore_modifiers) => {
                 if edge == Edge::Down {
+                    // yamy の setCurrentKeymap: 移る前のキーマップを覚える
+                    self.prefix_history.push_back(self.current);
+                    if self.prefix_history.len() > MAX_KEYMAP_PREFIX_HISTORY {
+                        self.prefix_history.pop_front();
+                    }
                     self.current = *target;
                     self.is_prefix = true;
                     self.ignore_mods_for_prefix = *ignore_modifiers;
@@ -587,6 +600,19 @@ impl Engine {
             Action::Keymap(target) => {
                 self.generate_keyboard_events(os, *target, cur, edge, depth + 1)
             }
+            Action::KeymapPrevPrefix(previous) => {
+                // yamy は履歴が足りないとき履歴の外を読む。newmayu は何もしない（doc/spec.md）
+                let target = usize::try_from(*previous)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .and_then(|n| self.prefix_history.len().checked_sub(n))
+                    .map(|i| self.prefix_history[i]);
+                if let Some(target) = target {
+                    self.generate_keyboard_events(os, target, cur, edge, depth + 1);
+                }
+            }
+            // yamy の funcCancelPrefix: 押しでも離しでも解く
+            Action::CancelPrefix => self.is_prefix = false,
             Action::Default => self.generate_default(os, key, event_mods, edge),
             Action::KeymapParent => match self.config.keymap(keymap_id).parent {
                 Some(parent) => self.generate_keyboard_events(os, parent, cur, edge, depth + 1),
@@ -1568,6 +1594,171 @@ mod tests {
         // 前置が解けた後の F は素通し
         assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(F)]);
         assert_eq!(feed(&mut e, Input::up(F)), vec![Output::Release(F)]);
+    }
+
+    /// マニュアルの `&KeymapPrevPrefix` の例。Y は F、出力の C・D は H・RIGHT で代える。
+    ///
+    /// ```text
+    /// keymap E      : key A = &KeymapPrevPrefix(2)
+    /// keymap D      : key X = &Prefix(E)  key A = D
+    /// keymap C      : key X = &Prefix(D)  key A = C  key Y = &Prefix(E)
+    /// keymap B      : key X = &Prefix(C)  key A = B
+    /// keymap Global : key X = &Prefix(B)  key A = A
+    /// ```
+    fn keymap_prev_prefix_engine() -> Engine {
+        let (config, mut global) = base();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        let (kb, kc, kd, ke) = (KeymapId(1), KeymapId(2), KeymapId(3), KeymapId(4));
+        global.assign(X, none, both, any, vec![Action::Prefix(kb, true)]);
+        global.assign(A, none, both, any, vec![Action::key(A)]);
+        let mut b = Keymap::new("B", Some(GLOBAL));
+        b.assign(X, none, both, any, vec![Action::Prefix(kc, true)]);
+        b.assign(A, none, both, any, vec![Action::key(B)]);
+        let mut c = Keymap::new("C", Some(GLOBAL));
+        c.assign(X, none, both, any, vec![Action::Prefix(kd, true)]);
+        c.assign(A, none, both, any, vec![Action::key(H)]);
+        c.assign(F, none, both, any, vec![Action::Prefix(ke, true)]);
+        let mut d = Keymap::new("D", Some(GLOBAL));
+        d.assign(X, none, both, any, vec![Action::Prefix(ke, true)]);
+        d.assign(A, none, both, any, vec![Action::key(RIGHT)]);
+        let mut e = Keymap::new("E", Some(GLOBAL));
+        e.assign(A, none, both, any, vec![Action::KeymapPrevPrefix(2)]);
+        engine(config, vec![global, b, c, d, e])
+    }
+
+    /// 押して離す。出力は捨てる。
+    fn tap(e: &mut Engine, key: Key) {
+        feed(e, Input::down(key));
+        feed(e, Input::up(key));
+    }
+
+    #[test]
+    fn keymap_prev_prefix_uses_the_keymap_n_prefixes_back() {
+        // X X X X A: E に居て、2 段前は C
+        let mut e = keymap_prev_prefix_engine();
+        for _ in 0..4 {
+            tap(&mut e, X);
+        }
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+
+        // X X Y A: E に居て、2 段前は B
+        let mut e = keymap_prev_prefix_engine();
+        tap(&mut e, X);
+        tap(&mut e, X);
+        tap(&mut e, F);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    /// `keymap Global: key X = &Prefix(Sub)` / `keymap Sub: key A = &KeymapPrevPrefix(previous)`、
+    /// Global の A は B。X A と押したときの A の出力。
+    fn prev_prefix_after_one_prefix(previous: i32) -> Vec<Output> {
+        let (config, mut global) = base();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        let sub = KeymapId(1);
+        global.assign(X, none, both, any, vec![Action::Prefix(sub, true)]);
+        global.assign(A, none, both, any, vec![Action::key(B)]);
+        let mut s = Keymap::new("Sub", Some(GLOBAL));
+        s.assign(A, none, both, any, vec![Action::KeymapPrevPrefix(previous)]);
+        let mut e = engine(config, vec![global, s]);
+        tap(&mut e, X);
+        feed(&mut e, Input::down(A))
+    }
+
+    #[test]
+    fn keymap_prev_prefix_does_nothing_out_of_range() {
+        assert_eq!(prev_prefix_after_one_prefix(1), vec![Output::Press(B)]);
+        // 0 以下は yamy も何もしない
+        assert_eq!(prev_prefix_after_one_prefix(0), vec![]);
+        assert_eq!(prev_prefix_after_one_prefix(-1), vec![]);
+        // 履歴が足りない。yamy は履歴の外を読む。newmayu は何もしない
+        assert_eq!(prev_prefix_after_one_prefix(2), vec![]);
+    }
+
+    #[test]
+    fn prefix_history_keeps_64_and_is_cleared_on_focus_change() {
+        let (config, mut global) = base();
+        // key X = &Prefix(Global)
+        global.assign(
+            X,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::Prefix(GLOBAL, true)],
+        );
+        let mut e = engine(config, vec![global]);
+        tap(&mut e, X);
+        // 次の 1 キーを引き終えても履歴は残る
+        tap(&mut e, A);
+        assert_eq!(e.prefix_history.len(), 1);
+        for _ in 0..70 {
+            tap(&mut e, X);
+        }
+        assert_eq!(e.prefix_history.len(), 64);
+
+        e.set_focus(1, "Notepad", "無題");
+        assert!(e.prefix_history.is_empty());
+    }
+
+    /// `keymap Global: key X = …`（`assign_x` が入れる） / `keymap Sub: key F = B`。
+    fn cancel_prefix_engine(assign_x: impl FnOnce(&mut Keymap, KeymapId)) -> Engine {
+        let (config, mut global) = base();
+        let sub = KeymapId(1);
+        assign_x(&mut global, sub);
+        let mut s = Keymap::new("Sub", Some(GLOBAL));
+        s.assign(
+            F,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+        engine(config, vec![global, s])
+    }
+
+    #[test]
+    fn cancel_prefix_ends_the_prefix_on_press() {
+        // key X = &Prefix(Sub) &CancelPrefix
+        let mut e = cancel_prefix_engine(|global, sub| {
+            global.assign(
+                X,
+                ModSpec::none(),
+                EdgeSpec::Both,
+                LockSpec::any(),
+                vec![Action::Prefix(sub, true), Action::CancelPrefix],
+            );
+        });
+        tap(&mut e, X);
+        assert!(!e.is_prefix);
+        assert_eq!(e.current, GLOBAL);
+        // 次のキーは Sub ではなく Global で引かれる
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(F)]);
+    }
+
+    #[test]
+    fn cancel_prefix_ends_the_prefix_on_release() {
+        // key D-X = &Prefix(Sub) / key U-X = &CancelPrefix
+        let mut e = cancel_prefix_engine(|global, sub| {
+            global.assign(
+                X,
+                ModSpec::none(),
+                EdgeSpec::Down,
+                LockSpec::any(),
+                vec![Action::Prefix(sub, true)],
+            );
+            global.assign(
+                X,
+                ModSpec::none(),
+                EdgeSpec::Up,
+                LockSpec::any(),
+                vec![Action::CancelPrefix],
+            );
+        });
+        feed(&mut e, Input::down(X));
+        assert!(e.is_prefix);
+        feed(&mut e, Input::up(X));
+        assert!(!e.is_prefix);
+        assert_eq!(e.current, GLOBAL);
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(F)]);
     }
 
     #[test]

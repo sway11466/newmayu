@@ -78,6 +78,8 @@
 - 公開したリリースからの導入：GitHub のリリースページからブラウザで落とした MSI と zip で入れて動く。SmartScreen の警告がどう出るかを見る。
 - &Wait：`key A = B &Wait(1000) C` のような割り当てで A を押すと、B が出てから 1 秒あけて C が出る。その間に押したキーは、待ちが明けてから出る。
 - &ClipboardCopy：`key A = &ClipboardCopy("abc")` のような割り当てで A を押してから貼り付けると、abc が入る。
+- &KeymapPrevPrefix：マニュアルの例（`keymap E` の `key A = &KeymapPrevPrefix(2)`）の `.mayu` で、X X X X A と押すと C が、X X Y A と押すと B が出る。
+- &CancelPrefix：`key X = &Prefix(Sub) &CancelPrefix` のような割り当てで X を押した後、次のキーが Sub ではなく元のキーマップで引かれる。
 
 ## parking lot
 

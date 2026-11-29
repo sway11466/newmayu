@@ -23,6 +23,7 @@
 //!                                              #        | &Ignore | &Undefined | &VK([E-][D-|U-]名前|番号)
 //!                                              #        | &PostMessage(宛先, msg, wParam, lParam)
 //!                                              #        | &Variable(mag, inc) | &Repeat(( ACTION... ) | $keyseq名 [, 上限])
+//!                                              #        | &KeymapPrevPrefix(N) | &CancelPrefix
 //!                                              #        | &Wait(ミリ秒) | &ClipboardCopy("文字列")
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
@@ -1356,6 +1357,22 @@ impl Loader {
                             mag: a.int(0)?,
                             inc: a.int(1)?,
                         });
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("CancelPrefix") {
+                        out.push(Action::CancelPrefix);
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("KeymapPrevPrefix") {
+                        let args = self.load_args(cur)?;
+                        let a = Args {
+                            fname: &fname,
+                            args: &args,
+                            loader: self,
+                        };
+                        a.no_more(1)?;
+                        // yamy と同じく引数は要る（マニュアルは省略できると書くが、実装は省略できない）
+                        out.push(Action::KeymapPrevPrefix(a.int(0)?));
                         continue;
                     }
                     if fname.eq_ignore_ascii_case("Wait") {
@@ -3695,6 +3712,32 @@ key A = &Prefix(Sub, yes)"
             load_err("key A = &Wait(1, 2)")
                 .to_string()
                 .contains("&Wait")
+        );
+    }
+
+    // ---- &KeymapPrevPrefix / &CancelPrefix -----------------------------------
+
+    #[test]
+    fn keymap_prev_prefix_and_cancel_prefix_are_read() {
+        let c = load_ok("key A = &KeymapPrevPrefix(2) &CancelPrefix");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::KeymapPrevPrefix(2), Action::CancelPrefix]
+        );
+    }
+
+    #[test]
+    fn keymap_prev_prefix_needs_one_argument() {
+        // yamy の実装と同じく、引数は省略できない
+        assert!(
+            load_err("key A = &KeymapPrevPrefix")
+                .to_string()
+                .contains("&KeymapPrevPrefix")
+        );
+        assert!(
+            load_err("key A = &KeymapPrevPrefix(1, 2)")
+                .to_string()
+                .contains("&KeymapPrevPrefix")
         );
     }
 
