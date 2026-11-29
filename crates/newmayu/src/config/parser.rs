@@ -45,8 +45,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`delay-of !!!` 以外の `def option`、上記以外の `&関数`、`mod !!MODNAME`、
-//! 割当修飾の T- TS-）は
+//! これ以外（`delay-of !!!` 以外の `def option`、上記以外の `&関数`、割当修飾の T- TS-）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
@@ -204,13 +203,15 @@ enum ModOp {
     New,
     Add,
     Sub,
+    /// `mod !修飾名`: ここまでの修飾キー全部の働き方を変える（キーは持たない）。
+    Overwrite,
 }
 
 /// 構築中のキーマップ。`mod` 文は親の確定を待つので、ここでは演算のまま持つ。
-/// 各項は（演算, キー, 働き方）。
+/// 各項は（演算, キー, 働き方）。キーが無いのは `ModOp::Overwrite` だけ。
 struct KeymapBuild {
     keymap: Keymap,
-    mod_ops: [Vec<(ModOp, Key, ModMode)>; BasicMod::ALL.len()],
+    mod_ops: [Vec<(ModOp, Option<Key>, ModMode)>; BasicMod::ALL.len()],
 }
 
 struct Loader {
@@ -1378,31 +1379,53 @@ impl Loader {
 
     /// `mod MODNAME (=|+=|-=) KEY...`
     fn load_mod(&mut self, cur: &mut Cur) -> Result<()> {
-        let Some(t) = cur.next() else {
+        let Some(mut t) = cur.next() else {
             return self.err("mod の後は修飾名");
         };
-        if let Token::Sym(s @ ("!" | "!!" | "!!!")) = t {
-            return self.err(format!("`{s}`（修飾キーの単独押し動作）は未対応"));
-        }
-        let name = self.name_of(t)?;
-        let Some(m) = basic_mod_by_name(&name) else {
-            return self.err(format!("`{name}` は修飾名でない"));
+        // `mod !修飾名 !!修飾名 …`: その修飾の修飾キー全部の働き方を変える
+        // （yamy の AO_overwrite）。`!` の付かない修飾名が来たら、そこからは普通の mod 文
+        let m = loop {
+            let mode = match t {
+                Token::Sym("!") => Some(ModMode::True),
+                Token::Sym("!!") => Some(ModMode::OneShot),
+                Token::Sym("!!!") => Some(ModMode::OneShotRepeatable),
+                _ => None,
+            };
+            if mode.is_some() {
+                let Some(next) = cur.next() else {
+                    return self.err(format!("`{t}` の後は修飾名"));
+                };
+                t = next;
+            }
+            let name = self.name_of(t)?;
+            let Some(m) = basic_mod_by_name(&name) else {
+                return self.err(format!("`{name}` は修飾名でない"));
+            };
+            let Some(mode) = mode else {
+                break m;
+            };
+            // 同じキーマップでもう一度書くと、最初に書いた位置のまま働き方だけ変わる
+            // （yamy の addModifier）
+            let ops = &mut self.keymaps[self.current].mod_ops[m.index()];
+            match ops.iter_mut().find(|e| e.0 == ModOp::Overwrite) {
+                Some(e) => e.2 = mode,
+                None => ops.push((ModOp::Overwrite, None, mode)),
+            }
+            let Some(next) = cur.next() else {
+                return Ok(());
+            };
+            t = next;
         };
-        let mut op = match cur.next() {
-            Some(Token::Sym("=")) => ModOp::New,
-            Some(Token::Sym("+=")) => ModOp::Add,
-            Some(Token::Sym("-=")) => ModOp::Sub,
+        let (mut op, first_op) = match cur.next() {
+            Some(Token::Sym("=")) => (ModOp::New, ModAssign::Set),
+            Some(Token::Sym("+=")) => (ModOp::Add, ModAssign::Add),
+            Some(Token::Sym("-=")) => (ModOp::Sub, ModAssign::Sub),
             Some(t) => return self.err(format!("修飾名の後は = / += / -=（`{t}`）")),
             None => return self.err("修飾名の後は = / += / -="),
         };
         if cur.at_end() {
             return self.err("キー名が無い");
         }
-        let first_op = match op {
-            ModOp::New => ModAssign::Set,
-            ModOp::Add => ModAssign::Add,
-            ModOp::Sub => ModAssign::Sub,
-        };
         let mut recorded = Vec::new();
         while let Some(mut t) = cur.next() {
             // キー名の前の `!` `!!` `!!!` は働き方（yamy の AssignMode）
@@ -1424,15 +1447,15 @@ impl Loader {
             match op {
                 ModOp::New => {
                     ops.clear();
-                    ops.push((ModOp::New, key, mode));
+                    ops.push((ModOp::New, Some(key), mode));
                     op = ModOp::Add;
                 }
                 _ => {
-                    if let Some(e) = ops.iter_mut().find(|(_, k, _)| *k == key) {
+                    if let Some(e) = ops.iter_mut().find(|(_, k, _)| *k == Some(key)) {
                         e.0 = op;
                         e.2 = mode;
                     } else {
-                        ops.push((op, key, mode));
+                        ops.push((op, Some(key), mode));
                     }
                 }
             }
@@ -2382,17 +2405,24 @@ impl Loader {
                         .collect(),
                 };
                 for (op, key, mode) in ops {
-                    match op {
-                        ModOp::New => {
+                    match (op, key) {
+                        (ModOp::New, Some(key)) => {
                             keys.clear();
                             keys.push((*key, *mode));
                         }
-                        ModOp::Add => keys.push((*key, *mode)),
-                        ModOp::Sub => {
+                        (ModOp::Add, Some(key)) => keys.push((*key, *mode)),
+                        (ModOp::Sub, Some(key)) => {
                             if let Some(pos) = keys.iter().position(|(k, _)| k == key) {
                                 keys.remove(pos);
                             }
                         }
+                        // ここまでに決まった修飾キー全部の働き方を変える
+                        (ModOp::Overwrite, _) => {
+                            for k in keys.iter_mut() {
+                                k.1 = *mode;
+                            }
+                        }
+                        (_, None) => {}
                     }
                 }
                 // 重なったキーは最初の位置に、後に書いた働き方で残す
@@ -5044,8 +5074,67 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn bang_before_a_modifier_name_is_not_supported() {
-        assert!(load_err("mod !shift = A").message.contains("未対応"));
+    fn bang_before_a_modifier_name_changes_all_its_keys() {
+        // mod !!shift / mod !alt !!!control
+        let c = load_ok("mod !!shift\nmod !alt !!!control");
+        let g = &c.keymaps[0];
+        assert_eq!(g.mod_mode(BasicMod::Shift, LSHIFT), ModMode::OneShot);
+        assert_eq!(g.mod_mode(BasicMod::Shift, RSHIFT), ModMode::OneShot);
+        assert_eq!(g.mod_mode(BasicMod::Alt, LALT), ModMode::True);
+        assert_eq!(
+            g.mod_mode(BasicMod::Control, LCONTROL),
+            ModMode::OneShotRepeatable
+        );
+        assert_eq!(g.mod_keys[BasicMod::Shift.index()], vec![LSHIFT, RSHIFT]);
+    }
+
+    #[test]
+    fn bang_before_a_modifier_name_only_covers_the_keys_so_far() {
+        // 後から足したキーには効かない
+        let c = load_ok("mod !!shift\nmod shift += E0RShift");
+        let g = &c.keymaps[0];
+        assert_eq!(g.mod_mode(BasicMod::Shift, LSHIFT), ModMode::OneShot);
+        assert_eq!(g.mod_mode(BasicMod::Shift, E0RSHIFT), ModMode::Normal);
+        // 先に足したキーには効く
+        let c = load_ok("mod shift += E0RShift\nmod !shift");
+        assert_eq!(
+            c.keymaps[0].mod_mode(BasicMod::Shift, E0RSHIFT),
+            ModMode::True
+        );
+        // 同じキーマップでもう一度書くと、最初に書いた位置のまま働き方だけ変わる（yamy の実装）
+        let c = load_ok("mod !!shift\nmod shift += E0RShift\nmod !shift");
+        let g = &c.keymaps[0];
+        assert_eq!(g.mod_mode(BasicMod::Shift, LSHIFT), ModMode::True);
+        assert_eq!(g.mod_mode(BasicMod::Shift, E0RSHIFT), ModMode::Normal);
+        // `=` で書き直すと消える
+        let c = load_ok("mod !shift\nmod shift = E0RShift");
+        assert_eq!(
+            c.keymaps[0].mod_mode(BasicMod::Shift, E0RSHIFT),
+            ModMode::Normal
+        );
+    }
+
+    #[test]
+    fn bang_before_a_modifier_name_covers_inherited_keys() {
+        let c = load_ok("mod !!alt\nkeymap Child : Global\n mod !alt");
+        assert_eq!(c.keymaps[0].mod_mode(BasicMod::Alt, LALT), ModMode::OneShot);
+        assert_eq!(c.keymaps[1].mod_mode(BasicMod::Alt, LALT), ModMode::True);
+    }
+
+    #[test]
+    fn a_plain_modifier_name_after_banged_ones_starts_a_normal_mod() {
+        // mod !shift alt += 英数
+        let c = load_ok("mod !shift alt += 英数");
+        let g = &c.keymaps[0];
+        assert_eq!(g.mod_mode(BasicMod::Shift, LSHIFT), ModMode::True);
+        assert_eq!(g.mod_keys[BasicMod::Alt.index()], vec![LALT, EISUU]);
+        assert_eq!(g.mod_mode(BasicMod::Alt, EISUU), ModMode::Normal);
+    }
+
+    #[test]
+    fn a_banged_modifier_name_cannot_take_keys() {
+        assert!(load_err("mod !shift = A").message.contains("名前が要る"));
+        assert!(load_err("mod !").message.contains("修飾名"));
     }
 
     #[test]
