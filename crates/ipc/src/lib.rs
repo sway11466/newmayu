@@ -23,7 +23,7 @@ pub enum Kind {
     /// `flags` はメッセージ。本文は `[u64 wParam][u64 lParam]`（LE）。
     Command,
     /// 窓の表示状態が変わった（yamy の `Notify::Type_show`）。`flags` は `SHOW_MAXIMIZED` /
-    /// `SHOW_MINIMIZED`（どちらも無ければ通常）。本文なし。
+    /// `SHOW_MINIMIZED`（どちらも無ければ通常）と、MDI 子窓の分なら `SHOW_MDI`。本文なし。
     Show,
 }
 
@@ -102,6 +102,8 @@ pub const KANA_LOCK: u32 = 1 << 5;
 /// `Kind::Show` の `flags`。
 pub const SHOW_MAXIMIZED: u32 = 1 << 0;
 pub const SHOW_MINIMIZED: u32 = 1 << 1;
+/// MDI 子窓の表示状態（`MMAX-` `MMIN-`）。無ければ窓の表示状態（`MAX-` `MIN-`）。
+pub const SHOW_MDI: u32 = 1 << 2;
 
 /// 通知の見出し。全種類に共通。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

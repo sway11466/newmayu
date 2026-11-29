@@ -309,13 +309,17 @@ pub enum LockMod {
     Maximized,
     /// `MIN-`: 窓が最小化されている。
     Minimized,
+    /// `MMAX-`: MDI 子窓が最大化されている。
+    MdiMaximized,
+    /// `MMIN-`: MDI 子窓が最小化されている。
+    MdiMinimized,
     /// `R-`: キーリピートで来た押し（と、リピートしていたキーの離し）。
     /// 割付で書かなければ、いつも問わない。
     Repeat,
 }
 
 impl LockMod {
-    pub const ALL: [LockMod; 19] = [
+    pub const ALL: [LockMod; 21] = [
         LockMod::ImeLock,
         LockMod::ImeComp,
         LockMod::NumLock,
@@ -334,6 +338,8 @@ impl LockMod {
         LockMod::Lock9,
         LockMod::Maximized,
         LockMod::Minimized,
+        LockMod::MdiMaximized,
+        LockMod::MdiMinimized,
         LockMod::Repeat,
     ];
 

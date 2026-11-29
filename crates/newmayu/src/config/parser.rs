@@ -45,7 +45,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`def option`、上記以外の `&関数`、`!`/`!!!`、`mod !!MODNAME`、MMAX- T- 等の割当修飾）は
+//! これ以外（`def option`、上記以外の `&関数`、`!`/`!!!`、`mod !!MODNAME`、割当修飾の T- TS-）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
@@ -326,7 +326,7 @@ fn basic_mod_by_prefix(sym: &str) -> Option<BasicMod> {
 }
 
 /// 読めるが未対応の修飾接頭辞（割当修飾・ロック類）。
-const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["MMAX-", "MMIN-", "T-", "TS-"];
+const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["T-", "TS-"];
 
 fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
     match s {
@@ -348,6 +348,8 @@ fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
         "L9-" => Some(LockMod::Lock9),
         "MAX-" => Some(LockMod::Maximized),
         "MIN-" => Some(LockMod::Minimized),
+        "MMAX-" => Some(LockMod::MdiMaximized),
+        "MMIN-" => Some(LockMod::MdiMinimized),
         "R-" => Some(LockMod::Repeat),
         _ => None,
     }
@@ -4864,8 +4866,19 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn mmax_prefix_is_not_supported() {
-        assert!(load_err("key MMAX-A = B").message.contains("未対応"));
+    fn touchpad_prefix_is_not_supported() {
+        assert!(load_err("key T-A = B").message.contains("未対応"));
+    }
+
+    #[test]
+    fn mmax_and_mmin_prefixes_require_the_mdi_show_state() {
+        let c = load_ok("key MMAX-~MMIN-A = B");
+        assert_eq!(
+            only(global(&c), A).locks,
+            LockSpec::assign_default()
+                .with(LockMod::MdiMaximized)
+                .without(LockMod::MdiMinimized)
+        );
     }
 
     #[test]

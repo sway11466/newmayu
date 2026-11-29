@@ -265,6 +265,12 @@ impl Engine {
         self.set_lock(LockMod::Minimized, minimized);
     }
 
+    /// MDI 子窓の表示状態を入れる（`MMAX-` `MMIN-`。yamy の `setShow` の MDI の分）。
+    pub fn set_mdi_show(&mut self, maximized: bool, minimized: bool) {
+        self.set_lock(LockMod::MdiMaximized, maximized);
+        self.set_lock(LockMod::MdiMinimized, minimized);
+    }
+
     /// フォーカスが移った。`class` `title` はフック DLL が作る列（`model::WindowMatch` 参照）。
     /// 一致する `window` キーマップを引き直し、`&Prefix` の途中なら捨てる。
     /// 戻り値は、窓・クラス名の列・タイトルの列のどれかが前と違ったか
@@ -1974,6 +1980,24 @@ mod tests {
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
         feed(&mut e, Input::up(A));
         e.set_show(false, false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn mmax_follows_the_mdi_show_state_apart_from_max() {
+        // key MMAX-A = B
+        let (config, mut global) = base();
+        let d = LockSpec::assign_default().with(LockMod::MdiMaximized);
+        global.assign(A, ModSpec::none(), EdgeSpec::Both, d, vec![Action::key(B)]);
+        let mut e = engine(config, vec![global]);
+
+        e.set_show(true, false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+        feed(&mut e, Input::up(A));
+        e.set_mdi_show(true, false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        feed(&mut e, Input::up(A));
+        e.set_mdi_show(false, false);
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
     }
 

@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Orderin
 use newmayu_ipc::{
     CAPS_LOCK, COMMAND_MESSAGE_NAME, COMMAND_NOTIFY_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS,
     COMMAND_SET_IME_STRING, Header, IME_COMPOSING, IME_OPEN, IME_STRING_PIPE_NAME, KANA_LOCK, Kind,
-    MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK, SHOW_MAXIMIZED, SHOW_MINIMIZED,
-    SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share, write_command,
-    write_focus, write_lock,
+    MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK, SHOW_MAXIMIZED, SHOW_MDI,
+    SHOW_MINIMIZED, SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share,
+    write_command, write_focus, write_lock,
 };
 use windows::Win32::Foundation::{
     CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
@@ -59,6 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_KEYUP, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_SETFOCUS, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_MDICHILD};
 use windows::Win32::UI::WindowsAndMessaging::{
     SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, WM_SIZE,
     WS_CHILD, WS_MAXIMIZEBOX,
@@ -214,7 +215,7 @@ fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, cause_ba
                 notify_focus(false, cause_base + 8);
                 // 上位ワードが 0 でなければ最小化されている（yamy と同じく窓は選ばない）
                 if cause_base == CALL_WND_PROC && (wparam.0 >> 16) & 0xffff != 0 {
-                    notify_show(hwnd, Show::Minimized, cause_base + 17);
+                    notify_show(hwnd, Show::Minimized, false, cause_base + 17);
                 }
             }
         }
@@ -386,11 +387,18 @@ fn show_of_size(wparam: usize) -> Option<Show> {
     }
 }
 
-/// 表示状態を知らせる窓か（yamy の `updateShow`）。最大化ボタンの無い窓は知らせない
-/// （yamy は最大化ボタンだけを見る）。子窓も知らせない: yamy は MDI 子窓の分を `MMAX-` `MMIN-`
-/// として知らせるが、newmayu はこの 2 つに未対応。
-fn notifies_show(style: u32) -> bool {
-    style & WS_MAXIMIZEBOX.0 != 0 && style & WS_CHILD.0 == 0
+/// 表示状態を知らせる窓なら、MDI 子窓の分か（yamy の `updateShow`）。最大化ボタンの無い窓は
+/// 知らせない（yamy は最大化ボタンだけを見る）。子窓は MDI 子窓だけを知らせる。
+fn notifies_show(style: u32, ex_style: u32) -> Option<bool> {
+    if style & WS_MAXIMIZEBOX.0 == 0 {
+        None
+    } else if style & WS_CHILD.0 == 0 {
+        Some(false)
+    } else if ex_style & WS_EX_MDICHILD.0 != 0 {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 /// 窓の表示状態が変わったら本体に知らせる（yamy の `updateShow`）。
@@ -400,24 +408,27 @@ fn update_show(hwnd: HWND, show: Show, cause: u32) {
     }
     // SAFETY: 有効な窓ハンドル（無効なら 0 が返る）。
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-    if notifies_show(style) {
-        notify_show(hwnd, show, cause);
+    // SAFETY: 同上。
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if let Some(is_mdi) = notifies_show(style, ex_style) {
+        notify_show(hwnd, show, is_mdi, cause);
     }
 }
 
 /// 窓の表示状態を送る（yamy の `notifyShow`）。
-fn notify_show(hwnd: HWND, show: Show, cause: u32) {
+fn notify_show(hwnd: HWND, show: Show, is_mdi: bool, cause: u32) {
+    let state = match show {
+        Show::Normal => 0,
+        Show::Maximized => SHOW_MAXIMIZED,
+        Show::Minimized => SHOW_MINIMIZED,
+    };
     let h = Header {
         kind: Kind::Show,
         cause,
         // SAFETY: 引数なし。
         thread_id: unsafe { GetCurrentThreadId() },
         hwnd: hwnd.0 as usize as u64,
-        flags: match show {
-            Show::Normal => 0,
-            Show::Maximized => SHOW_MAXIMIZED,
-            Show::Minimized => SHOW_MINIMIZED,
-        },
+        flags: if is_mdi { state | SHOW_MDI } else { state },
     };
     let mut buf = [0u8; MAX_SIZE];
     let n = write_lock(&mut buf, &h);
@@ -915,14 +926,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_top_level_window_with_a_maximize_box_notifies_show() {
+    fn only_a_window_with_a_maximize_box_notifies_show() {
         const MAXIMIZE_BOX: u32 = 0x0001_0000;
         const MINIMIZE_BOX: u32 = 0x0002_0000;
         const CHILD: u32 = 0x4000_0000;
-        assert!(notifies_show(MAXIMIZE_BOX));
-        assert!(notifies_show(MAXIMIZE_BOX | MINIMIZE_BOX));
-        assert!(!notifies_show(MINIMIZE_BOX));
-        assert!(!notifies_show(MAXIMIZE_BOX | CHILD));
+        const MDI_CHILD: u32 = 0x0000_0040;
+        assert_eq!(notifies_show(MAXIMIZE_BOX, 0), Some(false));
+        assert_eq!(notifies_show(MAXIMIZE_BOX | MINIMIZE_BOX, 0), Some(false));
+        assert_eq!(notifies_show(MINIMIZE_BOX, 0), None);
+        // 子窓は MDI 子窓だけ
+        assert_eq!(notifies_show(MAXIMIZE_BOX | CHILD, 0), None);
+        assert_eq!(notifies_show(MAXIMIZE_BOX | CHILD, MDI_CHILD), Some(true));
+        assert_eq!(notifies_show(CHILD, MDI_CHILD), None);
     }
 
     #[test]

@@ -27,6 +27,8 @@ mod bit {
     pub const MAXIMIZED: u32 = 13;
     pub const MINIMIZED: u32 = 14;
     pub const MDI_MAXIMIZED: u32 = 15;
+    pub const MDI_MINIMIZED: u32 = 16;
+    pub const TOUCHPAD: u32 = 17;
     pub const TOUCHPAD_STICKY: u32 = 18;
     pub const MOD0: u32 = 19;
     pub const LOCK0: u32 = 29;
@@ -49,6 +51,8 @@ fn lock_bit(m: LockMod) -> u32 {
         LockMod::Repeat => bit::REPEAT,
         LockMod::Maximized => bit::MAXIMIZED,
         LockMod::Minimized => bit::MINIMIZED,
+        LockMod::MdiMaximized => bit::MDI_MAXIMIZED,
+        LockMod::MdiMinimized => bit::MDI_MINIMIZED,
         m if m.index() < LockMod::Lock0.index() => bit::IME_LOCK + m.index() as u32,
         m => bit::LOCK0 + (m.index() - LockMod::Lock0.index()) as u32,
     }
@@ -62,7 +66,7 @@ struct YamyMod {
 }
 
 impl YamyMod {
-    /// 割付の左辺・出力キーの修飾から。newmayu に無い修飾（MMAX- T- など）は問わない（yamy の既定）。
+    /// 割付の左辺・出力キーの修飾から。newmayu に無い修飾（T- TS-）は問わない（yamy の既定）。
     fn of(mods: ModSpec, edge: EdgeSpec, locks: LockSpec) -> YamyMod {
         let mut m = YamyMod {
             pressed: 0,
@@ -93,7 +97,7 @@ impl YamyMod {
                 m.pressed |= 1 << lock_bit(l);
             }
         }
-        for b in bit::MDI_MAXIMIZED..=bit::TOUCHPAD_STICKY {
+        for b in bit::TOUCHPAD..=bit::TOUCHPAD_STICKY {
             m.dontcare |= 1 << b;
         }
         m
@@ -681,11 +685,13 @@ mod tests {
                 ModSpec::none(),
                 EdgeSpec::Both,
                 LockSpec::any()
+                    .with(LockMod::MdiMinimized)
+                    .with(LockMod::MdiMaximized)
                     .with(LockMod::Minimized)
                     .with(LockMod::Maximized)
                     .with(LockMod::Repeat)
             ),
-            "R-MAX-MIN-A"
+            "R-MAX-MIN-MMAX-MMIN-A"
         );
         // 問わない修飾は出ない
         assert_eq!(
