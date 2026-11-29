@@ -48,7 +48,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 |---|---|---|---|
 | `C-` `S-` `M-`/`A-` `W-` | Control / Shift / Alt / Windows | ○ | |
 | `M0-`〜`M9-` | mayu 内部だけのモディファイヤ（`mod mod0 = Up` で割り当てる）。既定は dontcare | ○ | |
-| `L0-`〜`L9-` | mayu 内部だけのロック。`&Toggle(Lock0)` で切り替える | × | `&Toggle` も未対応 |
+| `L0-`〜`L9-` | mayu 内部だけのロック。`&Toggle(Lock0)` で切り替える | ○ | |
 | `NL-` `CL-` `SL-` `KL-` | NumLock / CapsLock / ScrollLock / カナロック | ○ | |
 | `IL-` | IME がオン | ○ | |
 | `IC-` / `I-` | IME で変換中。変換の開始・終了の窓メッセージ（`WM_IME_STARTCOMPOSITION` / `WM_IME_ENDCOMPOSITION`）で取るので、TSF だけで IME を使うアプリでは取れない | ○ | TSF だけのアプリでも取る（yamy と異なる） |
@@ -88,7 +88,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&Prefix(名前 [, ignore_modifiers])` | 次のキーを指定のキーマップで解釈する（2 ストローク）。ignore_modifiers（既定 true）なら遷移先では全モディファイヤを真のモディファイヤ扱い | ○ | |
 | `&CancelPrefix` | yamy 固有。プレフィックス状態を解除する | ○ | |
 | `&Sync` | 出したキーがフォーカス窓で処理されるまで待つ（最長 5 秒）。コンソール窓では待たない | ○ | |
-| `&Toggle(LockN [, on\|off])` | ロック L0〜L9 を切り替える / 強制する | × | |
+| `&Toggle(LockN [, on\|off])` | ロック L0〜L9 を切り替える / 強制する | ○ | |
 | `&EditNextModifier(修飾)` | 次に入力するキーにその修飾が押されていることにする | ○ | |
 | `&Variable(mag, inc)` | 内部変数を mag 倍して inc を足す | ○ | |
 | `&Repeat(動作列 [, 最大])` | 内部変数の回数だけ動作列を実行する。最大は既定 10 | ○ | |

@@ -28,7 +28,6 @@ mod bit {
     pub const TOUCHPAD_STICKY: u32 = 18;
     pub const MOD0: u32 = 19;
     pub const LOCK0: u32 = 29;
-    pub const LOCK9: u32 = 38;
 }
 
 /// 基本修飾の yamy のビット。
@@ -44,7 +43,11 @@ fn basic_bit(m: BasicMod) -> u32 {
 
 /// 鍵の yamy のビット。
 fn lock_bit(m: LockMod) -> u32 {
-    bit::IME_LOCK + m.index() as u32
+    if m.index() < LockMod::Lock0.index() {
+        bit::IME_LOCK + m.index() as u32
+    } else {
+        bit::LOCK0 + (m.index() - LockMod::Lock0.index()) as u32
+    }
 }
 
 /// yamy の `Modifier`（押されている、問わない）。比べるのと並べるのに使う。
@@ -55,7 +58,7 @@ struct YamyMod {
 }
 
 impl YamyMod {
-    /// 割付の左辺・出力キーの修飾から。newmayu に無い修飾（R- MAX- T- L0- など）は問わない（yamy の既定）。
+    /// 割付の左辺・出力キーの修飾から。newmayu に無い修飾（R- MAX- T- など）は問わない（yamy の既定）。
     fn of(mods: ModSpec, edge: EdgeSpec, locks: LockSpec) -> YamyMod {
         let mut m = YamyMod {
             pressed: 0,
@@ -88,9 +91,6 @@ impl YamyMod {
         }
         m.dontcare |= 1 << bit::REPEAT;
         for b in bit::MAXIMIZED..=bit::TOUCHPAD_STICKY {
-            m.dontcare |= 1 << b;
-        }
-        for b in bit::LOCK0..=bit::LOCK9 {
             m.dontcare |= 1 << b;
         }
         m
@@ -377,6 +377,13 @@ pub fn action_text(
         Action::Sync => "&Sync".to_string(),
         Action::KeymapPrevPrefix(n) => func("KeymapPrevPrefix", &[n.to_string()]),
         Action::CancelPrefix => "&CancelPrefix".to_string(),
+        Action::Toggle(lock, x) => func(
+            "Toggle",
+            &[
+                format!("lock{}", lock.index() - LockMod::Lock0.index()),
+                toggle(*x).to_string(),
+            ],
+        ),
         Action::Wait(ms) => func("Wait", &[ms.to_string()]),
         Action::ClipboardCopy(text) => func("ClipboardCopy", &[quoted(text)]),
         Action::HelpMessage(text) => {
@@ -839,6 +846,10 @@ mod tests {
             "&Variable(10, -1) "
         );
         assert_eq!(t(&Action::Wait(100)), "&Wait(100) ");
+        assert_eq!(
+            t(&Action::Toggle(LockMod::Lock3, Toggle::Toggle)),
+            "&Toggle(lock3, toggle) "
+        );
         assert_eq!(t(&Action::KeymapPrevPrefix(2)), "&KeymapPrevPrefix(2) ");
         assert_eq!(t(&Action::CancelPrefix), "&CancelPrefix");
         assert_eq!(

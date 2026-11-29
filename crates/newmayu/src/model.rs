@@ -279,7 +279,7 @@ impl EdgeSpec {
 }
 
 /// 鍵の状態で決まる割当修飾。割付の左辺にだけ書ける（出力キーには付かない）。
-/// yamy の `m_currentLock` に当たる。いまは IME の 2 つ。NL- CL- MAX- などもここに増える。
+/// yamy の `m_currentLock` に当たる。MAX- などもここに増える。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LockMod {
     /// `IL-`: IME がオン。
@@ -294,30 +294,65 @@ pub enum LockMod {
     ScrollLock,
     /// `KL-`: カナロック。
     KanaLock,
+    /// `L0-`〜`L9-`: newmayu の中だけのロック。`&Toggle(Lock0)` などで切り替える。
+    Lock0,
+    Lock1,
+    Lock2,
+    Lock3,
+    Lock4,
+    Lock5,
+    Lock6,
+    Lock7,
+    Lock8,
+    Lock9,
 }
 
 impl LockMod {
-    pub const ALL: [LockMod; 6] = [
+    pub const ALL: [LockMod; 16] = [
         LockMod::ImeLock,
         LockMod::ImeComp,
         LockMod::NumLock,
         LockMod::CapsLock,
         LockMod::ScrollLock,
         LockMod::KanaLock,
+        LockMod::Lock0,
+        LockMod::Lock1,
+        LockMod::Lock2,
+        LockMod::Lock3,
+        LockMod::Lock4,
+        LockMod::Lock5,
+        LockMod::Lock6,
+        LockMod::Lock7,
+        LockMod::Lock8,
+        LockMod::Lock9,
+    ];
+
+    /// `L0-`〜`L9-`（`&Toggle` で切り替えるロック）。番号順。
+    pub const LOCKS: [LockMod; 10] = [
+        LockMod::Lock0,
+        LockMod::Lock1,
+        LockMod::Lock2,
+        LockMod::Lock3,
+        LockMod::Lock4,
+        LockMod::Lock5,
+        LockMod::Lock6,
+        LockMod::Lock7,
+        LockMod::Lock8,
+        LockMod::Lock9,
     ];
 
     pub const fn index(self) -> usize {
         self as usize
     }
 
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u32 {
         1 << self.index()
     }
 }
 
 /// 鍵の現在の状態。エンジンが外（フック層）から受け取る。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct LockState(u8);
+pub struct LockState(u32);
 
 impl LockState {
     pub const fn empty() -> Self {
@@ -338,8 +373,8 @@ impl LockState {
 /// 鍵の条件。`ModSpec` と同じく「オン」「dontcare」の 2 本のビット列。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LockSpec {
-    on: u8,
-    dontcare: u8,
+    on: u32,
+    dontcare: u32,
 }
 
 impl LockSpec {
@@ -541,6 +576,8 @@ pub enum Action {
     KeymapPrevPrefix(i32),
     /// `&CancelPrefix`: `&Prefix` で次の 1 キーを待っている状態を解く。押しでも離しでも。
     CancelPrefix,
+    /// `&Toggle(LockN [, on|off|toggle])`: ロック（`L0-`〜`L9-`）を切り替える。離したときだけ（yamy と同じ）。
+    Toggle(LockMod, Toggle),
     /// `&Wait(ミリ秒)`: その時間だけ止まる。押したときだけ。
     /// 0 未満か 5000 を超えるなら止まらない（yamy と同じ）。
     Wait(i32),

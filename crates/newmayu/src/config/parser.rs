@@ -24,6 +24,7 @@
 //!                                              #        | &PostMessage(宛先, msg, wParam, lParam)
 //!                                              #        | &Variable(mag, inc) | &Repeat(( ACTION... ) | $keyseq名 [, 上限])
 //!                                              #        | &KeymapPrevPrefix(N) | &CancelPrefix | &SetImeStatus([on|off|toggle])
+//!                                              #        | &Toggle(LockN [, on|off|toggle])
 //!                                              #        | &Wait(ミリ秒) | &ClipboardCopy("文字列")
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
@@ -31,7 +32,8 @@
 //!                                              #        | &MayuDialog(Log, 窓の出し方) | &LogClear
 //!                                              #        | &WindowIdentify | &InvestigateCommand | &LoadSetting(["名前"])
 //!                                              # MODKEY の修飾には IL-（IME オン）IC-/I-（変換中）
-//!                                              # NL- CL- SL- KL-（NumLock CapsLock ScrollLock カナ）も書ける
+//!                                              # NL- CL- SL- KL-（NumLock CapsLock ScrollLock カナ）
+//!                                              # L0-〜L9-（&Toggle で切り替えるロック）も書ける
 //! mod MODNAME (=|+=|-=) [!!]KEY...                # !! はワンショット（単独で押して離したらそのキー）
 //! keyseq $NAME = ACTION...                     # 使う側で展開する。キーに IL- IC- なども書ける（def subst の右辺で効く）
 //! ```
@@ -243,10 +245,7 @@ fn basic_mod_by_prefix(sym: &str) -> Option<BasicMod> {
 }
 
 /// 読めるが未対応の修飾接頭辞（割当修飾・ロック類）。
-const UNSUPPORTED_MOD_PREFIXES: &[&str] = &[
-    "R-", "MAX-", "MIN-", "MMAX-", "MMIN-", "T-", "TS-", "L0-", "L1-", "L2-", "L3-", "L4-", "L5-",
-    "L6-", "L7-", "L8-", "L9-",
-];
+const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["R-", "MAX-", "MIN-", "MMAX-", "MMIN-", "T-", "TS-"];
 
 fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
     match s {
@@ -256,6 +255,16 @@ fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
         "CL-" => Some(LockMod::CapsLock),
         "SL-" => Some(LockMod::ScrollLock),
         "KL-" => Some(LockMod::KanaLock),
+        "L0-" => Some(LockMod::Lock0),
+        "L1-" => Some(LockMod::Lock1),
+        "L2-" => Some(LockMod::Lock2),
+        "L3-" => Some(LockMod::Lock3),
+        "L4-" => Some(LockMod::Lock4),
+        "L5-" => Some(LockMod::Lock5),
+        "L6-" => Some(LockMod::Lock6),
+        "L7-" => Some(LockMod::Lock7),
+        "L8-" => Some(LockMod::Lock8),
+        "L9-" => Some(LockMod::Lock9),
         _ => None,
     }
 }
@@ -361,6 +370,29 @@ impl Args<'_> {
                     .err(format!("`&{}`: 窓の出し方が不明: `{name}`", self.fname));
             }
         })
+    }
+
+    /// `Lock0`〜`Lock9`（yamy の `g_modifierLockTypeTable`）。
+    fn lock(&self, i: usize) -> Result<LockMod> {
+        let Some(t) = self.args.get(i) else {
+            return self.loader.err(format!(
+                "`&{}`: {} 番目の引数（ロック）が無い",
+                self.fname,
+                i + 1
+            ));
+        };
+        let name = self.loader.name_of(t)?;
+        let n = lower(&name)
+            .strip_prefix("lock")
+            .filter(|d| d.len() == 1)
+            .and_then(|d| d.parse::<usize>().ok());
+        match n {
+            Some(n) => Ok(LockMod::LOCKS[n]),
+            None => self.loader.err(format!(
+                "`&{}`: Lock0〜Lock9 のどれでもない: `{name}`",
+                self.fname
+            )),
+        }
     }
 
     /// 省略時は `Toggle`。名前は yamy の `g_toggleType`。
@@ -1376,6 +1408,17 @@ impl Loader {
                             mag: a.int(0)?,
                             inc: a.int(1)?,
                         });
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("Toggle") {
+                        let args = self.load_args(cur)?;
+                        let a = Args {
+                            fname: &fname,
+                            args: &args,
+                            loader: self,
+                        };
+                        a.no_more(2)?;
+                        out.push(Action::Toggle(a.lock(0)?, a.toggle(1)?));
                         continue;
                     }
                     if fname.eq_ignore_ascii_case("CancelPrefix") {
@@ -3733,6 +3776,57 @@ key A = &Prefix(Sub, yes)"
                 .to_string()
                 .contains("&Wait")
         );
+    }
+
+    // ---- &Toggle / L0-〜L9- ---------------------------------------------------
+
+    #[test]
+    fn toggle_reads_the_lock_and_on_off_toggle() {
+        let c = load_ok(
+            "key A = &Toggle(Lock0) &Toggle(lock9, on) &Toggle(Lock3, off) &Toggle(Lock1, toggle)",
+        );
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                // 省略時は toggle
+                Action::Toggle(LockMod::Lock0, Toggle::Toggle),
+                Action::Toggle(LockMod::Lock9, Toggle::On),
+                Action::Toggle(LockMod::Lock3, Toggle::Off),
+                Action::Toggle(LockMod::Lock1, Toggle::Toggle),
+            ]
+        );
+    }
+
+    #[test]
+    fn toggle_needs_a_lock_name() {
+        for src in [
+            "key A = &Toggle",
+            "key A = &Toggle(Lock10)",
+            "key A = &Toggle(NumLock)",
+            "key A = &Toggle(Lock0, on, off)",
+        ] {
+            assert!(load_err(src).to_string().contains("&Toggle"), "{src}");
+        }
+    }
+
+    #[test]
+    fn l0_to_l9_prefixes_require_the_locks() {
+        // key L0-A = B / key ~L9-B = A
+        let c = load_ok("key L0-A = B\nkey ~L9-B = A");
+        assert_eq!(
+            only(global(&c), A).locks,
+            LockSpec::assign_default().with(LockMod::Lock0)
+        );
+        assert_eq!(
+            only(global(&c), B).locks,
+            LockSpec::assign_default().without(LockMod::Lock9)
+        );
+        // 書かなければ問わない
+        let c = load_ok("key A = B");
+        let locks = only(global(&c), A).locks;
+        for l in LockMod::LOCKS {
+            assert!(locks.is_dontcare(l));
+        }
     }
 
     // ---- &SetImeStatus -------------------------------------------------------

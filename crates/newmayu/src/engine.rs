@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{
     Action, BasicMod, Config, Edge, EdgeSpec, EventKind, Func, HelpText, Key, KeymapId, LockMod,
-    LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand,
+    LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand, Toggle,
 };
 
 /// フックから届く 1 イベント。
@@ -218,6 +218,17 @@ impl Engine {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// 鍵の状態（IME・NumLock 等と `L0-`〜`L9-`）。設定を読み直しても続くよう、作り直す前に取り出す
+    /// （yamy の `m_currentLock` は設定を読み直しても残る）。
+    pub fn locks(&self) -> LockState {
+        self.locks
+    }
+
+    /// 取り出しておいた鍵の状態を入れる。
+    pub fn set_locks(&mut self, locks: LockState) {
+        self.locks = locks;
     }
 
     /// 鍵の状態を 1 つ入れる（IME のオン・変換中、NumLock 等）。
@@ -622,6 +633,17 @@ impl Engine {
             Action::Sync => {
                 if edge == Edge::Down && !self.focus_is_console {
                     os.output(Output::Sync);
+                }
+            }
+            Action::Toggle(lock, toggle) => {
+                // yamy の funcToggle: 押しでは何もせず、離しで切り替える
+                if edge == Edge::Up {
+                    let on = match toggle {
+                        Toggle::Toggle => !self.locks.contains(*lock),
+                        Toggle::Off => false,
+                        Toggle::On => true,
+                    };
+                    self.locks.set(*lock, on);
                 }
             }
             Action::Wait(ms) => {
@@ -1713,6 +1735,73 @@ mod tests {
             vec![Action::key(B)],
         );
         engine(config, vec![global, s])
+    }
+
+    /// マニュアルの例: `key F = &Toggle(Lock0)` / `key L0-A = B`（ひらがな は F で代える）。
+    fn toggle_engine(toggle: Toggle) -> Engine {
+        let (config, mut global) = base();
+        let (none, both) = (ModSpec::none(), EdgeSpec::Both);
+        global.assign(
+            F,
+            none,
+            both,
+            LockSpec::assign_default(),
+            vec![Action::Toggle(LockMod::Lock0, toggle)],
+        );
+        global.assign(
+            A,
+            none,
+            both,
+            LockSpec::assign_default().with(LockMod::Lock0),
+            vec![Action::key(B)],
+        );
+        engine(config, vec![global])
+    }
+
+    #[test]
+    fn toggle_switches_the_lock_on_release() {
+        let mut e = toggle_engine(Toggle::Toggle);
+        // ロックがオフのうちは L0-A は効かない
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(A)]);
+
+        // 押しただけでは切り替わらない
+        assert_eq!(feed(&mut e, Input::down(F)), vec![]);
+        assert!(!e.locks.contains(LockMod::Lock0));
+        assert_eq!(feed(&mut e, Input::up(F)), vec![]);
+        assert!(e.locks.contains(LockMod::Lock0));
+
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+
+        // もう一度でオフに戻る
+        tap(&mut e, F);
+        assert!(!e.locks.contains(LockMod::Lock0));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn toggle_on_and_off_force_the_lock() {
+        let mut e = toggle_engine(Toggle::On);
+        tap(&mut e, F);
+        tap(&mut e, F);
+        assert!(e.locks.contains(LockMod::Lock0));
+
+        let mut e = toggle_engine(Toggle::Off);
+        e.set_lock(LockMod::Lock0, true);
+        tap(&mut e, F);
+        tap(&mut e, F);
+        assert!(!e.locks.contains(LockMod::Lock0));
+    }
+
+    #[test]
+    fn locks_can_be_carried_to_a_new_engine() {
+        let mut e = toggle_engine(Toggle::On);
+        tap(&mut e, F);
+        let locks = e.locks();
+        let mut e = toggle_engine(Toggle::On);
+        e.set_locks(locks);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
     }
 
     #[test]

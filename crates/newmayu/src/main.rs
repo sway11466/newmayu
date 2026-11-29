@@ -464,7 +464,10 @@ fn engine_thread(config: Config, rx: Receiver<Event>, sync_share: SyncShare, hel
                 }
                 pressed = Pressed::default();
                 sync_share.set(config.sync);
+                // yamy と同じく、鍵の状態（IME・L0-〜L9- など）は読み直しても続ける
+                let locks = engine.locks();
                 engine = Engine::new(*config);
+                engine.set_locks(locks);
                 log!("再読込: エンジンを作り直した");
             }
             Event::Key(input) => {
