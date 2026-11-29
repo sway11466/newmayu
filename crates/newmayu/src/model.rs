@@ -767,6 +767,16 @@ pub enum Func {
     ClipboardUpcaseWord,
     /// `&ClipboardDowncaseWord`: クリップボードの文字列を小文字にする。
     ClipboardDowncaseWord,
+    /// `&SetImeStatus([on|off|toggle])`: フォーカス窓の IME をオン・オフする。省略時は toggle。
+    SetImeStatus(Toggle),
+}
+
+/// オン・オフ・逆にする（yamy の `ToggleType`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toggle {
+    Toggle,
+    Off,
+    On,
 }
 
 impl Action {

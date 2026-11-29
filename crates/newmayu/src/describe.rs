@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, KeymapId, LockMod, LockSpec,
-    ModSpec, ShowCommand, Target, ToWindow, WindowOp,
+    ModSpec, ShowCommand, Target, ToWindow, Toggle, WindowOp,
 };
 
 /// yamy の `Modifier::Type` の並び（ビットの位置）。
@@ -210,6 +210,15 @@ fn to_window(t: ToWindow) -> &'static str {
     }
 }
 
+/// yamy の `g_toggleType` で、それぞれ最初に並ぶ名前。
+fn toggle(t: Toggle) -> &'static str {
+    match t {
+        Toggle::Toggle => "toggle",
+        Toggle::Off => "off",
+        Toggle::On => "on",
+    }
+}
+
 fn show(s: ShowCommand) -> &'static str {
     match s {
         ShowCommand::Hide => "hide",
@@ -280,6 +289,7 @@ fn func_text(f: Func) -> String {
         Func::WindowSetAlpha(n) => func("WindowSetAlpha", &[n.to_string()]),
         Func::WindowRedraw => "&WindowRedraw".to_string(),
         Func::Recenter => "&Recenter".to_string(),
+        Func::SetImeStatus(x) => func("SetImeStatus", &[toggle(x).to_string()]),
         Func::WindowIdentify => "&WindowIdentify".to_string(),
         Func::WindowResizeTo {
             width,
@@ -789,6 +799,16 @@ mod tests {
         assert_eq!(f(Func::WindowSetAlpha(80)), "&WindowSetAlpha(80) ");
         assert_eq!(f(Func::MouseMove { dx: 1, dy: -1 }), "&MouseMove(1, -1) ");
         assert_eq!(f(Func::MouseWheel(-120)), "&MouseWheel(-120) ");
+    }
+
+    #[test]
+    fn set_ime_status_is_written_with_its_argument() {
+        assert_eq!(
+            f(Func::SetImeStatus(Toggle::Toggle)),
+            "&SetImeStatus(toggle) "
+        );
+        assert_eq!(f(Func::SetImeStatus(Toggle::On)), "&SetImeStatus(on) ");
+        assert_eq!(f(Func::SetImeStatus(Toggle::Off)), "&SetImeStatus(off) ");
     }
 
     #[test]

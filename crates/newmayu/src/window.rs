@@ -4,7 +4,7 @@
 //! エンジンは OS を触らず、[`Output::Func`] に「フォーカス窓」と「何をするか」を乗せて渡す。
 //! ここがそれを受け、対象の窓（最上位の窓、または MDI 子窓）を探して動かす。
 
-use newmayu_ipc::{COMMAND_MESSAGE_NAME, COMMAND_RECENTER};
+use newmayu_ipc::{COMMAND_MESSAGE_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
@@ -36,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::engine::Output;
-use crate::model::{Func, Gravity, ShellExecute, ShowCommand, Target, ToWindow};
+use crate::model::{Func, Gravity, ShellExecute, ShowCommand, Target, ToWindow, Toggle};
 
 /// `&WindowVMaximize` / `&WindowHMaximize` で覚えた元の位置（yamy の `WindowPosition`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +150,7 @@ impl WindowOps {
                 }
             }
             Func::Recenter => recenter(focus),
+            Func::SetImeStatus(toggle) => set_ime_status(focus, toggle),
             Func::WindowIdentify => crate::investigate::window_identify(focus),
             Func::WindowResizeTo {
                 width: w,
@@ -562,11 +563,22 @@ fn set_pos_z(hwnd: HWND, after: HWND) {
 
 /// `&Recenter`: フォーカス窓へ命令を送る。スクロールはそのプロセスの中のフック DLL がする。
 fn recenter(focus: HWND) {
-    post_command(focus, COMMAND_RECENTER);
+    post_command(focus, COMMAND_RECENTER, 0);
 }
 
-/// 窓へフック DLL への命令（`COMMAND_*`）を送る。そのプロセスの中のフック DLL が受ける。
-pub(crate) fn post_command(hwnd: HWND, command: usize) {
+/// `&SetImeStatus`: フォーカス窓へ命令を送る。切り替えはそのプロセスの中のフック DLL がする
+/// （yamy の funcSetImeStatus）。
+fn set_ime_status(focus: HWND, toggle: Toggle) {
+    let status = match toggle {
+        Toggle::Toggle => -1,
+        Toggle::Off => 0,
+        Toggle::On => 1,
+    };
+    post_command(focus, COMMAND_SET_IME_STATUS, status);
+}
+
+/// 窓へフック DLL への命令（`COMMAND_*`）と、命令ごとの値を送る。そのプロセスの中のフック DLL が受ける。
+pub(crate) fn post_command(hwnd: HWND, command: usize, value: isize) {
     let name: Vec<u16> = COMMAND_MESSAGE_NAME
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -577,7 +589,7 @@ pub(crate) fn post_command(hwnd: HWND, command: usize) {
         return;
     }
     // SAFETY: 窓ハンドルを渡すだけ。無効なら失敗する。
-    let _ = unsafe { PostMessageW(Some(hwnd), message, WPARAM(command), LPARAM(0)) };
+    let _ = unsafe { PostMessageW(Some(hwnd), message, WPARAM(command), LPARAM(value)) };
 }
 
 /// `&ShellExecute`: yamy の Engine::shellExecute。yamy はキー処理から外して本体の窓で呼ぶので、

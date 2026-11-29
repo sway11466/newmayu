@@ -117,7 +117,7 @@ pub fn window_identify(focus: HWND) {
         log!("");
         return;
     }
-    post_command(focus, COMMAND_NOTIFY_NAME);
+    post_command(focus, COMMAND_NOTIFY_NAME, 0);
 }
 
 /// フック DLL が返した窓の名前（yamy の mayu.cpp の `Type_name`）。

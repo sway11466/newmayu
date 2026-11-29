@@ -23,7 +23,7 @@
 //!                                              #        | &Ignore | &Undefined | &VK([E-][D-|U-]名前|番号)
 //!                                              #        | &PostMessage(宛先, msg, wParam, lParam)
 //!                                              #        | &Variable(mag, inc) | &Repeat(( ACTION... ) | $keyseq名 [, 上限])
-//!                                              #        | &KeymapPrevPrefix(N) | &CancelPrefix
+//!                                              #        | &KeymapPrevPrefix(N) | &CancelPrefix | &SetImeStatus([on|off|toggle])
 //!                                              #        | &Wait(ミリ秒) | &ClipboardCopy("文字列")
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
@@ -58,7 +58,7 @@ use crate::describe;
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, HelpText, Key, Keymap, KeymapId,
     LockMod, LockSpec, ModSpec, ScanCode, ScanPrefix, ShellExecute, ShowCommand, Subst, Target,
-    ToWindow, WindowMatch, WindowOp,
+    ToWindow, Toggle, WindowMatch, WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -361,6 +361,25 @@ impl Args<'_> {
                     .err(format!("`&{}`: 窓の出し方が不明: `{name}`", self.fname));
             }
         })
+    }
+
+    /// 省略時は `Toggle`。名前は yamy の `g_toggleType`。
+    fn toggle(&self, i: usize) -> Result<Toggle> {
+        match self.args.get(i) {
+            None => Ok(Toggle::Toggle),
+            Some(t) => {
+                let name = self.loader.name_of(t)?;
+                match lower(&name).as_str() {
+                    "toggle" => Ok(Toggle::Toggle),
+                    "off" | "false" | "released" => Ok(Toggle::Off),
+                    "on" | "true" | "pressed" => Ok(Toggle::On),
+                    _ => self.loader.err(format!(
+                        "`&{}`: on / off / toggle のどれでもない: `{name}`",
+                        self.fname
+                    )),
+                }
+            }
+        }
     }
 
     /// 省略時は `Overlapped`。
@@ -1603,7 +1622,7 @@ impl Loader {
             "windowmove" | "windowresizeto" => 3,
             "windowmoveto" => 4,
             "mousemove" => 2,
-            "mousewheel" => 1,
+            "mousewheel" | "setimestatus" => 1,
             "windowtoggletopmost"
             | "windowredraw"
             | "recenter"
@@ -1672,6 +1691,7 @@ impl Loader {
             "windowidentify" => Func::WindowIdentify,
             "clipboardupcaseword" => Func::ClipboardUpcaseWord,
             "clipboarddowncaseword" => Func::ClipboardDowncaseWord,
+            "setimestatus" => Func::SetImeStatus(a.toggle(0)?),
             "windowresizeto" => Func::WindowResizeTo {
                 width: a.int(0)?,
                 height: a.int(1)?,
@@ -3712,6 +3732,52 @@ key A = &Prefix(Sub, yes)"
             load_err("key A = &Wait(1, 2)")
                 .to_string()
                 .contains("&Wait")
+        );
+    }
+
+    // ---- &SetImeStatus -------------------------------------------------------
+
+    #[test]
+    fn set_ime_status_reads_on_off_toggle() {
+        let c = load_ok(
+            "key A = &SetImeStatus &SetImeStatus(toggle) &SetImeStatus(on) &SetImeStatus(OFF) \
+             &SetImeStatus(true) &SetImeStatus(pressed) &SetImeStatus(false) \
+             &SetImeStatus(released)",
+        );
+        let f = |t| Action::Func(Func::SetImeStatus(t));
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                // 省略時は toggle
+                f(Toggle::Toggle),
+                f(Toggle::Toggle),
+                f(Toggle::On),
+                f(Toggle::Off),
+                f(Toggle::On),
+                f(Toggle::On),
+                f(Toggle::Off),
+                f(Toggle::Off),
+            ]
+        );
+    }
+
+    #[test]
+    fn set_ime_status_rejects_other_names_and_extra_arguments() {
+        assert!(
+            load_err("key A = &SetImeStatus(open)")
+                .to_string()
+                .contains("&SetImeStatus")
+        );
+        // 空のかっこは空の名前の引数（yamy も unknown toggle name）
+        assert!(
+            load_err("key A = &SetImeStatus()")
+                .to_string()
+                .contains("&SetImeStatus")
+        );
+        assert!(
+            load_err("key A = &SetImeStatus(on, off)")
+                .to_string()
+                .contains("&SetImeStatus")
         );
     }
 

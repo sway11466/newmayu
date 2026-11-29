@@ -8,7 +8,7 @@
 //! （`exe名:クラス:…:クラス`）とタイトルの列を載せる（yamy の `getClassNameTitleName`）。
 //! 変換中は `WM_IME_STARTCOMPOSITION` / `WM_IME_ENDCOMPOSITION` で取る（yamy と同じ）ほか、TSF だけで
 //! IME を使うアプリのために、`WH_GETMESSAGE` のたびにそのスレッドの TSF に変換があるかを見る（yamy に無い）。
-//! 本体からの命令（`&Recenter`・`&WindowIdentify`）は登録メッセージで届き、`WH_GETMESSAGE` で受ける。
+//! 本体からの命令（`&Recenter`・`&WindowIdentify`・`&SetImeStatus`）は登録メッセージで届き、`WH_GETMESSAGE` で受ける。
 //! `&InvestigateCommand` の間（共有メモリで知る）は、窓に届いた `WM_COMMAND` / `WM_SYSCOMMAND` を知らせる。
 //!
 //! 他プロセスの中で動くので、やることを最小にする:
@@ -20,10 +20,10 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 
 use newmayu_ipc::{
-    CAPS_LOCK, COMMAND_MESSAGE_NAME, COMMAND_NOTIFY_NAME, COMMAND_RECENTER, Header, IME_COMPOSING,
-    IME_OPEN, KANA_LOCK, Kind, MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK,
-    SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share, write_command,
-    write_focus, write_lock,
+    CAPS_LOCK, COMMAND_MESSAGE_NAME, COMMAND_NOTIFY_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS,
+    Header, IME_COMPOSING, IME_OPEN, KANA_LOCK, Kind, MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK,
+    SCROLL_LOCK, SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share,
+    write_command, write_focus, write_lock,
 };
 use windows::Win32::Foundation::{
     GENERIC_WRITE, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINTL, RECT,
@@ -38,7 +38,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::RichEdit::EM_EXLINEFROMCHAR;
 use windows::Win32::UI::Controls::{EM_CHARFROMPOS, EM_LINEFROMCHAR, EM_LINESCROLL};
 use windows::Win32::UI::Input::Ime::{
-    IMN_SETOPENSTATUS, ImmGetContext, ImmGetOpenStatus, ImmReleaseContext,
+    IMN_SETOPENSTATUS, ImmGetContext, ImmGetOpenStatus, ImmReleaseContext, ImmSetOpenStatus,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, VK_CAPITAL, VK_KANA, VK_NUMLOCK, VK_SCROLL,
@@ -141,6 +141,7 @@ unsafe extern "system" fn get_message_proc(code: i32, wparam: WPARAM, lparam: LP
             match msg.wParam.0 {
                 COMMAND_RECENTER => recenter(msg.hwnd),
                 COMMAND_NOTIFY_NAME => notify_name(msg.hwnd, Kind::Name, 13),
+                COMMAND_SET_IME_STATUS => set_ime_status(msg.hwnd, msg.lParam.0),
                 _ => {}
             }
         }
@@ -471,6 +472,26 @@ fn context_has_composition(thread_mgr: &ITfThreadMgr) -> windows::core::Result<b
         compositions.Next(&mut first, &mut fetched)?;
         Ok(fetched > 0)
     }
+}
+
+/// `&SetImeStatus`: IME をオン・オフする（yamy の hook.cpp の funcSetImeStatus）。
+/// `status` が 1 ならオン、0 ならオフ、負なら今と逆。
+fn set_ime_status(hwnd: HWND, status: isize) {
+    // SAFETY: hwnd はメッセージの宛先。コンテキストは必ず返す。
+    let himc = unsafe { ImmGetContext(hwnd) };
+    if himc.0.is_null() {
+        return;
+    }
+    let open = if status < 0 {
+        // SAFETY: 直前に得た有効なコンテキスト。
+        !unsafe { ImmGetOpenStatus(himc) }.as_bool()
+    } else {
+        status != 0
+    };
+    // SAFETY: 同上。
+    let _ = unsafe { ImmSetOpenStatus(himc, open) };
+    // SAFETY: 同上。
+    let _ = unsafe { ImmReleaseContext(hwnd, himc) };
 }
 
 /// IME がオンかを問い直し、変わっていれば（`force` なら必ず）通知する。

@@ -24,12 +24,14 @@ pub enum Kind {
     Command,
 }
 
-/// 本体から DLL へ命令を送る登録メッセージ（`RegisterWindowMessageW`）の名前。`wParam` が命令の番号。
+/// 本体から DLL へ命令を送る登録メッセージ（`RegisterWindowMessageW`）の名前。`wParam` が命令の番号、`lParam` が命令ごとの値。
 pub const COMMAND_MESSAGE_NAME: &str = "newmayu-command";
 /// 命令: `&Recenter`。
 pub const COMMAND_RECENTER: usize = 1;
 /// 命令: `&WindowIdentify`。受けた窓の名前を `Kind::Name` で返す。
 pub const COMMAND_NOTIFY_NAME: usize = 2;
+/// 命令: `&SetImeStatus`。`lParam` が 1 ならオン、0 ならオフ、負なら今と逆（yamy と同じ）。
+pub const COMMAND_SET_IME_STATUS: usize = 3;
 
 /// 同期キーと `&InvestigateCommand` の状態を DLL に知らせる共有メモリの名前。本体が作り、DLL が読む。
 pub const SYNC_SHARE_NAME: &str = r"Local\newmayu-sync";

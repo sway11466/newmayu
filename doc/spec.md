@@ -127,7 +127,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&MouseHook(type, parameter)` | マウスの動きをホイール（Wheel）や窓の移動（WindowMove）に変える。None で戻す | × | |
 | `&ClipboardCopy(文字列)` | 文字列をクリップボードへ | ○ | |
 | `&ClipboardUpcaseWord` / `&ClipboardDowncaseWord` | クリップボードの文字列を大文字 / 小文字に | ○ | |
-| `&SetImeStatus([on\|off\|toggle])` | IME のオン・オフ | × | |
+| `&SetImeStatus([on\|off\|toggle])` | IME のオン・オフ | ○ | |
 | `&SetImeString(文字列)` | IME 経由で文字列を入力する | × | |
 | `&EmacsEditKillLineFunc` / `&EmacsEditKillLinePred(動作列1, 動作列2)` | emacs の kill-line を Edit / IE の中で実現する一組（マニュアルに手順の説明がある） | ○ | |
 | `&Recenter` | Edit / RichEdit でキャレット行を縦の中央に | ○ | |
