@@ -23,8 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Orderin
 use newmayu_ipc::{
     CAPS_LOCK, COMMAND_MESSAGE_NAME, COMMAND_NOTIFY_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS,
     COMMAND_SET_IME_STRING, Header, IME_COMPOSING, IME_OPEN, IME_STRING_PIPE_NAME, KANA_LOCK, Kind,
-    MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK, SYNC_SHARE_NAME, SYNC_SHARE_SIZE,
-    read_notify_command, read_sync_share, write_command, write_focus, write_lock,
+    MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK, SHOW_MAXIMIZED, SHOW_MINIMIZED,
+    SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share, write_command,
+    write_focus, write_lock,
 };
 use windows::Win32::Foundation::{
     CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
@@ -57,6 +58,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_EXITMENULOOP, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
     WM_KEYUP, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_SETFOCUS, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, WM_SIZE,
+    WS_CHILD, WS_MAXIMIZEBOX,
 };
 use windows::core::{HRESULT, Interface, PCSTR, PCWSTR, w};
 
@@ -161,11 +166,14 @@ unsafe extern "system" fn call_wnd_proc(code: i32, wparam: WPARAM, lparam: LPARA
     if code >= 0 && lparam.0 != 0 {
         // SAFETY: WH_CALLWNDPROC では lparam は CWPSTRUCT を指す。
         let c = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
-        on_message(c.hwnd, c.message, c.wParam, c.lParam, 10);
+        on_message(c.hwnd, c.message, c.wParam, c.lParam, CALL_WND_PROC);
     }
     // SAFETY: 引数はそのまま次のフックへ渡す。
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
+
+/// `on_message` の `cause_base`: `WH_CALLWNDPROC` から。
+const CALL_WND_PROC: u32 = 10;
 
 /// 両フック共通。`cause_base` は通知のデバッグ番号の下駄（0 = GetMessage、10 = CallWndProc）。
 fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, cause_base: u32) {
@@ -204,6 +212,10 @@ fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, cause_ba
         WM_ACTIVATE => {
             if (wparam.0 & 0xffff) as u32 != WA_INACTIVE {
                 notify_focus(false, cause_base + 8);
+                // 上位ワードが 0 でなければ最小化されている（yamy と同じく窓は選ばない）
+                if cause_base == CALL_WND_PROC && (wparam.0 >> 16) & 0xffff != 0 {
+                    notify_show(hwnd, Show::Minimized, cause_base + 17);
+                }
             }
         }
         WM_MOUSEACTIVATE => notify_focus(false, cause_base + 9),
@@ -216,7 +228,18 @@ fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, cause_ba
             notify_focus(true, cause_base + 11);
         }
         WM_COMMAND | WM_SYSCOMMAND => {
+            if message == WM_SYSCOMMAND
+                && cause_base == CALL_WND_PROC
+                && let Some(show) = show_of_syscommand(wparam.0)
+            {
+                update_show(hwnd, show, cause_base + 15);
+            }
             notify_command(hwnd, message, wparam, lparam, cause_base + 14)
+        }
+        WM_SIZE if cause_base == CALL_WND_PROC => {
+            if let Some(show) = show_of_size(wparam.0) {
+                update_show(hwnd, show, cause_base + 16);
+            }
         }
         _ => {}
     }
@@ -323,6 +346,82 @@ fn notify_focus(force: bool, cause: u32) {
         return;
     }
     notify_name(hwnd, Kind::Focus, cause);
+}
+
+/// 窓の表示状態（yamy の `NotifyShow::Show`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Show {
+    Normal,
+    Maximized,
+    Minimized,
+}
+
+/// `WM_SYSCOMMAND` の命令が表示状態を変えるものなら、変えた後の状態。
+/// yamy と同じく、命令の値そのものか、それに 2 を足した値だけを見る。
+fn show_of_syscommand(wparam: usize) -> Option<Show> {
+    let c = u32::try_from(wparam).ok()?;
+    let is = |sc: u32| c == sc || c == sc + 2;
+    if is(SC_MAXIMIZE) {
+        Some(Show::Maximized)
+    } else if is(SC_MINIMIZE) {
+        Some(Show::Minimized)
+    } else if is(SC_RESTORE) {
+        Some(Show::Normal)
+    } else {
+        None
+    }
+}
+
+/// `WM_SIZE` の種類が示す表示状態。
+fn show_of_size(wparam: usize) -> Option<Show> {
+    let c = u32::try_from(wparam).ok()?;
+    if c == SIZE_MAXIMIZED {
+        Some(Show::Maximized)
+    } else if c == SIZE_MINIMIZED {
+        Some(Show::Minimized)
+    } else if c == SIZE_RESTORED {
+        Some(Show::Normal)
+    } else {
+        None
+    }
+}
+
+/// 表示状態を知らせる窓か（yamy の `updateShow`）。最大化ボタンの無い窓は知らせない
+/// （yamy は最大化ボタンだけを見る）。子窓も知らせない: yamy は MDI 子窓の分を `MMAX-` `MMIN-`
+/// として知らせるが、newmayu はこの 2 つに未対応。
+fn notifies_show(style: u32) -> bool {
+    style & WS_MAXIMIZEBOX.0 != 0 && style & WS_CHILD.0 == 0
+}
+
+/// 窓の表示状態が変わったら本体に知らせる（yamy の `updateShow`）。
+fn update_show(hwnd: HWND, show: Show, cause: u32) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    // SAFETY: 有効な窓ハンドル（無効なら 0 が返る）。
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    if notifies_show(style) {
+        notify_show(hwnd, show, cause);
+    }
+}
+
+/// 窓の表示状態を送る（yamy の `notifyShow`）。
+fn notify_show(hwnd: HWND, show: Show, cause: u32) {
+    let h = Header {
+        kind: Kind::Show,
+        cause,
+        // SAFETY: 引数なし。
+        thread_id: unsafe { GetCurrentThreadId() },
+        hwnd: hwnd.0 as usize as u64,
+        flags: match show {
+            Show::Normal => 0,
+            Show::Maximized => SHOW_MAXIMIZED,
+            Show::Minimized => SHOW_MINIMIZED,
+        },
+    };
+    let mut buf = [0u8; MAX_SIZE];
+    let n = write_lock(&mut buf, &h);
+    send(&buf[..n]);
 }
 
 /// 窓の名前の列を送る（yamy の `notifyName`）。
@@ -790,6 +889,40 @@ mod tests {
     fn kind(class: &str) -> Option<EditKind> {
         let u: Vec<u16> = class.encode_utf16().collect();
         edit_kind(&u)
+    }
+
+    #[test]
+    fn syscommand_tells_the_show_state() {
+        assert_eq!(show_of_syscommand(0xf030), Some(Show::Maximized));
+        assert_eq!(show_of_syscommand(0xf032), Some(Show::Maximized));
+        assert_eq!(show_of_syscommand(0xf020), Some(Show::Minimized));
+        assert_eq!(show_of_syscommand(0xf022), Some(Show::Minimized));
+        assert_eq!(show_of_syscommand(0xf120), Some(Show::Normal));
+        assert_eq!(show_of_syscommand(0xf122), Some(Show::Normal));
+        // 閉じる（SC_CLOSE）や、下位が 0・2 以外の値は見ない
+        assert_eq!(show_of_syscommand(0xf060), None);
+        assert_eq!(show_of_syscommand(0xf031), None);
+    }
+
+    #[test]
+    fn size_tells_the_show_state() {
+        assert_eq!(show_of_size(0), Some(Show::Normal));
+        assert_eq!(show_of_size(1), Some(Show::Minimized));
+        assert_eq!(show_of_size(2), Some(Show::Maximized));
+        // ほかの窓が最大化・元に戻った知らせ（SIZE_MAXSHOW / SIZE_MAXHIDE）は見ない
+        assert_eq!(show_of_size(3), None);
+        assert_eq!(show_of_size(4), None);
+    }
+
+    #[test]
+    fn only_a_top_level_window_with_a_maximize_box_notifies_show() {
+        const MAXIMIZE_BOX: u32 = 0x0001_0000;
+        const MINIMIZE_BOX: u32 = 0x0002_0000;
+        const CHILD: u32 = 0x4000_0000;
+        assert!(notifies_show(MAXIMIZE_BOX));
+        assert!(notifies_show(MAXIMIZE_BOX | MINIMIZE_BOX));
+        assert!(!notifies_show(MINIMIZE_BOX));
+        assert!(!notifies_show(MAXIMIZE_BOX | CHILD));
     }
 
     #[test]

@@ -54,6 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, WM_SYSCOMMAND, WS_CHILD, WS_EX_LAYERED, WS_EX_MDICHILD,
     WS_EX_TOPMOST,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
 use windows::core::{BOOL, PCWSTR};
 
 use crate::engine::Output;
@@ -465,6 +466,34 @@ fn target_window(focus: HWND, t: Target) -> Option<TargetWindow> {
         area = mi.rcWork;
     }
     Some(TargetWindow { hwnd, rc, area })
+}
+
+/// フォーカス窓から親をたどり、子窓でない窓が最大化 / 最小化されているかを見る
+/// （yamy の `checkShow`）。戻り値は `(最大化, 最小化)`。
+pub fn show_state(hwnd: u64) -> (bool, bool) {
+    let mut hwnd = HWND(hwnd as usize as *mut _);
+    let (mut maximized, mut minimized) = (false, false);
+    while !hwnd.0.is_null() {
+        // SAFETY: 有効な窓ハンドル（無効なら 0 が返る）。
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_CHILD.0 == 0 {
+            let mut p = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: p は length を入れた有効な構造体。
+            if unsafe { GetWindowPlacement(hwnd, &mut p) }.is_ok() {
+                if p.showCmd == SW_SHOWMAXIMIZED.0 as u32 {
+                    maximized = true;
+                } else if p.showCmd == SW_SHOWMINIMIZED.0 as u32 {
+                    minimized = true;
+                }
+            }
+        }
+        // SAFETY: 同上（親が無ければ NULL）。
+        hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
+    }
+    (maximized, minimized)
 }
 
 /// 子窓でなくなるまで親をたどる（yamy の `getToplevelWindow`）。

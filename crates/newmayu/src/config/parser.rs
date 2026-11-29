@@ -45,7 +45,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`def option`、上記以外の `&関数`、`!`/`!!!`、`mod !!MODNAME`、R- MAX- 等の割当修飾）は
+//! これ以外（`def option`、上記以外の `&関数`、`!`/`!!!`、`mod !!MODNAME`、MMAX- T- 等の割当修飾）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
@@ -326,7 +326,7 @@ fn basic_mod_by_prefix(sym: &str) -> Option<BasicMod> {
 }
 
 /// 読めるが未対応の修飾接頭辞（割当修飾・ロック類）。
-const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["R-", "MAX-", "MIN-", "MMAX-", "MMIN-", "T-", "TS-"];
+const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["MMAX-", "MMIN-", "T-", "TS-"];
 
 fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
     match s {
@@ -346,6 +346,9 @@ fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
         "L7-" => Some(LockMod::Lock7),
         "L8-" => Some(LockMod::Lock8),
         "L9-" => Some(LockMod::Lock9),
+        "MAX-" => Some(LockMod::Maximized),
+        "MIN-" => Some(LockMod::Minimized),
+        "R-" => Some(LockMod::Repeat),
         _ => None,
     }
 }
@@ -2175,6 +2178,10 @@ impl Loader {
             };
             up.get_or_insert(v);
             down.get_or_insert(v);
+        }
+        // R- は書かなければいつも問わない（yamy の fix repeat）
+        if !locks_specified[LockMod::Repeat.index()] {
+            locks = locks.dontcare(LockMod::Repeat);
         }
 
         // U-/D- を押し・離しの区別に落とす
@@ -4857,8 +4864,45 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn max_prefix_is_not_supported() {
-        assert!(load_err("key MAX-A = B").message.contains("未対応"));
+    fn mmax_prefix_is_not_supported() {
+        assert!(load_err("key MMAX-A = B").message.contains("未対応"));
+    }
+
+    #[test]
+    fn max_and_min_prefixes_require_the_show_state() {
+        let c = load_ok("key MAX-~MIN-A = B");
+        assert_eq!(
+            only(global(&c), A).locks,
+            LockSpec::assign_default()
+                .with(LockMod::Maximized)
+                .without(LockMod::Minimized)
+        );
+        // 書かなければ問わない
+        let d = only(global(&load_ok("key A = B")), A).locks;
+        assert!(d.is_dontcare(LockMod::Maximized) && d.is_dontcare(LockMod::Minimized));
+    }
+
+    #[test]
+    fn repeat_prefix_requires_a_repeated_press() {
+        let locks = |src| only(global(&load_ok(src)), A).locks;
+        assert_eq!(
+            locks("key R-A = B"),
+            LockSpec::assign_default().with(LockMod::Repeat)
+        );
+        assert_eq!(
+            locks("key ~R-A = B"),
+            LockSpec::assign_default().without(LockMod::Repeat)
+        );
+        // 書かなければ問わない。キー名の直前の `~` も R- には効かない（yamy の fix repeat）
+        assert!(locks("key A = B").is_dontcare(LockMod::Repeat));
+        let l = locks("key ~A = B");
+        assert!(l.is_dontcare(LockMod::Repeat));
+        assert!(!l.is_dontcare(LockMod::Maximized) && !l.is_on(LockMod::Maximized));
+    }
+
+    #[test]
+    fn repeat_prefix_on_an_output_key_is_an_error() {
+        assert!(load_err("key A = R-B").message.contains("出力キー"));
     }
 
     #[test]

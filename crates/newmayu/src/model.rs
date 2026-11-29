@@ -279,7 +279,7 @@ impl EdgeSpec {
 }
 
 /// 鍵の状態で決まる割当修飾。割付の左辺にだけ書ける（出力キーには付かない）。
-/// yamy の `m_currentLock` に当たる。MAX- などもここに増える。
+/// yamy の `m_currentLock` に当たる（`R-` だけは入力ごとにエンジンが決める）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LockMod {
     /// `IL-`: IME がオン。
@@ -305,10 +305,17 @@ pub enum LockMod {
     Lock7,
     Lock8,
     Lock9,
+    /// `MAX-`: 窓が最大化されている。
+    Maximized,
+    /// `MIN-`: 窓が最小化されている。
+    Minimized,
+    /// `R-`: キーリピートで来た押し（と、リピートしていたキーの離し）。
+    /// 割付で書かなければ、いつも問わない。
+    Repeat,
 }
 
 impl LockMod {
-    pub const ALL: [LockMod; 16] = [
+    pub const ALL: [LockMod; 19] = [
         LockMod::ImeLock,
         LockMod::ImeComp,
         LockMod::NumLock,
@@ -325,6 +332,9 @@ impl LockMod {
         LockMod::Lock7,
         LockMod::Lock8,
         LockMod::Lock9,
+        LockMod::Maximized,
+        LockMod::Minimized,
+        LockMod::Repeat,
     ];
 
     /// `L0-`〜`L9-`（`&Toggle` で切り替えるロック）。番号順。

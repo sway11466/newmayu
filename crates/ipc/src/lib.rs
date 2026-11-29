@@ -22,6 +22,9 @@ pub enum Kind {
     /// `&InvestigateCommand` の間、窓に届いた `WM_COMMAND` / `WM_SYSCOMMAND`（yamy の `Notify::Type_command`）。
     /// `flags` はメッセージ。本文は `[u64 wParam][u64 lParam]`（LE）。
     Command,
+    /// 窓の表示状態が変わった（yamy の `Notify::Type_show`）。`flags` は `SHOW_MAXIMIZED` /
+    /// `SHOW_MINIMIZED`（どちらも無ければ通常）。本文なし。
+    Show,
 }
 
 /// 本体から DLL へ命令を送る登録メッセージ（`RegisterWindowMessageW`）の名前。`wParam` が命令の番号、`lParam` が命令ごとの値。
@@ -73,6 +76,7 @@ impl Kind {
             Kind::Sync => 3,
             Kind::Name => 4,
             Kind::Command => 5,
+            Kind::Show => 6,
         }
     }
     const fn from_code(c: u32) -> Option<Kind> {
@@ -82,6 +86,7 @@ impl Kind {
             3 => Some(Kind::Sync),
             4 => Some(Kind::Name),
             5 => Some(Kind::Command),
+            6 => Some(Kind::Show),
             _ => None,
         }
     }
@@ -93,6 +98,10 @@ pub const NUM_LOCK: u32 = 1 << 2;
 pub const CAPS_LOCK: u32 = 1 << 3;
 pub const SCROLL_LOCK: u32 = 1 << 4;
 pub const KANA_LOCK: u32 = 1 << 5;
+
+/// `Kind::Show` の `flags`。
+pub const SHOW_MAXIMIZED: u32 = 1 << 0;
+pub const SHOW_MINIMIZED: u32 = 1 << 1;
 
 /// 通知の見出し。全種類に共通。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +157,7 @@ pub const MAX_NAME: usize = 1024;
 /// 1 通知の最大長。メールスロットの読み取りバッファはこれで足りる。
 pub const MAX_SIZE: usize = Header::SIZE + 4 + 2 * MAX_NAME;
 
-/// 鍵の状態の通知を書く。戻り値は書いた長さ。
+/// 鍵の状態の通知（と、本文の無いほかの通知）を書く。戻り値は書いた長さ。
 pub fn write_lock(buf: &mut [u8; MAX_SIZE], h: &Header) -> usize {
     h.write(buf);
     Header::SIZE
@@ -197,7 +206,7 @@ impl Notify {
         let header = Header::read(b)?;
         let mut params = (0, 0);
         let (class, title) = match header.kind {
-            Kind::Lock | Kind::Sync => {
+            Kind::Lock | Kind::Sync | Kind::Show => {
                 if b.len() != Header::SIZE {
                     return None;
                 }
@@ -260,6 +269,22 @@ mod tests {
         let mut bad = buf;
         bad[0] = 99;
         assert_eq!(Notify::from_bytes(&bad[..n]), None);
+    }
+
+    #[test]
+    fn show_roundtrip() {
+        let h = Header {
+            kind: Kind::Show,
+            cause: 25,
+            thread_id: 7,
+            hwnd: 0x10,
+            flags: SHOW_MAXIMIZED,
+        };
+        let mut buf = [0u8; MAX_SIZE];
+        let n = write_lock(&mut buf, &h);
+        let got = Notify::from_bytes(&buf[..n]).unwrap();
+        assert_eq!(got.header, h);
+        assert!(got.header.lock(SHOW_MAXIMIZED) && !got.header.lock(SHOW_MINIMIZED));
     }
 
     #[test]

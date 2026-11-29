@@ -65,6 +65,7 @@ use newmayu::window::{self, WindowOps};
 use newmayu::{log, log_detail};
 use newmayu_ipc::{
     CAPS_LOCK, IME_COMPOSING, IME_OPEN, KANA_LOCK, Kind, NUM_LOCK, Notify, SCROLL_LOCK,
+    SHOW_MAXIMIZED, SHOW_MINIMIZED,
 };
 
 /// 終了時、エンジンスレッドが押下中のキーを離し終えるのを待つ上限。
@@ -553,8 +554,22 @@ fn engine_thread(config: Config, rx: Receiver<Event>, sync_share: SyncShare, hel
                         n.params.0,
                         n.params.1,
                     ),
+                    Kind::Show => {
+                        let (max, min) = (h.lock(SHOW_MAXIMIZED), h.lock(SHOW_MINIMIZED));
+                        log_detail!(
+                            "SHOW: 最大化={max} 最小化={min} (thread={} hwnd={:#x} cause={})",
+                            h.thread_id,
+                            h.hwnd,
+                            h.cause
+                        );
+                        engine.set_show(max, min);
+                    }
                     Kind::Focus => {
-                        engine.set_focus(h.hwnd, &n.class, &n.title);
+                        // 窓が変わったら、表示状態（MAX- MIN-）を見直す（yamy の checkShow）
+                        if engine.set_focus(h.hwnd, &n.class, &n.title) && h.hwnd != 0 {
+                            let (max, min) = window::show_state(h.hwnd);
+                            engine.set_show(max, min);
+                        }
                         let names: Vec<&str> = engine
                             .focus()
                             .iter()

@@ -185,6 +185,9 @@ pub struct Engine {
     win32_pressed: HashSet<Key>,
     /// 最後に OS へ出したキー。押しならそのキー、離しなら None（yamy の `m_lastGeneratedKey`）。
     last_generated: Option<Key>,
+    /// 直前とその前の入力で押されたキー。離し・定義に無いキーなら None（yamy の `m_lastPressedKey`）。
+    /// `R-` を決めるのに使う。
+    last_pressed: [Option<Key>; 2],
     /// `&Variable` が変え、`&Repeat` が回数に使う値（yamy の `m_variable`）。
     variable: i32,
     /// 複数スキャンコードのキーの組み立て途中（yamy の `keyboardHandler` の `key`）。
@@ -226,6 +229,7 @@ impl Engine {
             locks: LockState::empty(),
             win32_pressed: HashSet::new(),
             last_generated: None,
+            last_pressed: [None; 2],
         }
     }
 
@@ -255,9 +259,19 @@ impl Engine {
         self.set_lock(LockMod::ImeComp, composing);
     }
 
+    /// 窓の表示状態を入れる（`MAX-` `MIN-`。yamy の `setShow`）。
+    pub fn set_show(&mut self, maximized: bool, minimized: bool) {
+        self.set_lock(LockMod::Maximized, maximized);
+        self.set_lock(LockMod::Minimized, minimized);
+    }
+
     /// フォーカスが移った。`class` `title` はフック DLL が作る列（`model::WindowMatch` 参照）。
     /// 一致する `window` キーマップを引き直し、`&Prefix` の途中なら捨てる。
-    pub fn set_focus(&mut self, hwnd: u64, class: &str, title: &str) {
+    /// 戻り値は、窓・クラス名の列・タイトルの列のどれかが前と違ったか
+    /// （yamy はこのときだけ窓の表示状態を見直す）。
+    pub fn set_focus(&mut self, hwnd: u64, class: &str, title: &str) -> bool {
+        let changed =
+            hwnd != self.focus_hwnd || self.focus_class != class || self.focus_title != title;
         if self.focus_class != class {
             self.focus_class = class.to_string();
         }
@@ -269,13 +283,14 @@ impl Engine {
             .any(|c| c.eq_ignore_ascii_case("ConsoleWindowClass"));
         let focus = self.config.focus_keymaps(class, title);
         if hwnd == self.focus_hwnd && focus == self.focus {
-            return;
+            return changed;
         }
         self.focus = focus;
         self.focus_hwnd = hwnd;
         self.is_prefix = false;
         self.prefix_history.clear();
         self.current = self.root();
+        changed
     }
 
     /// 通常の解決の起点（窓に一致するキーマップ列の先頭）。
@@ -325,6 +340,7 @@ impl Engine {
         // def key に無いキーは捨て、押しているキーにも数えない（yamy の undefined key）
         if !self.config.keys.contains(&input.key) {
             self.release_all_if_idle(os);
+            self.update_last_pressed(None);
             return;
         }
 
@@ -348,6 +364,11 @@ impl Engine {
             event_mods = event_mods.dontcare(m);
         }
         let mut locks = self.locks;
+        // R-: 直前の入力も同じキーの押しだった。離しは、その前も同じキーの押しだったとき
+        // （yamy の getCurrentModifiers）
+        let repeat = self.last_pressed[0] == Some(key)
+            && (edge == Edge::Down || self.last_pressed[1] == Some(key));
+        locks.set(LockMod::Repeat, repeat);
         // &EditNextModifier: 書いた修飾・鍵はその値に、書かなかったものは実際の状態のまま
         if self.is_prefix
             && let Some((mods, lock_spec)) = self.edit_next
@@ -380,6 +401,12 @@ impl Engine {
         }
 
         self.release_all_if_idle(os);
+        self.update_last_pressed((edge == Edge::Down).then_some(key));
+    }
+
+    /// 今回の入力で押されたキーを覚える（yamy の `updateLastPressedKey`）。
+    fn update_last_pressed(&mut self, key: Option<Key>) {
+        self.last_pressed = [key, self.last_pressed[0]];
     }
 
     /// 物理キーが全部離れたら、OS 側に残した修飾とキーも全部離す。
@@ -1854,6 +1881,110 @@ mod tests {
         tap(&mut e, F);
         tap(&mut e, F);
         assert!(!e.locks.contains(LockMod::Lock0));
+    }
+
+    /// マニュアルの例: `key A = B` / `key R-A = H`。
+    fn repeat_engine() -> Engine {
+        let (config, mut global) = base();
+        let (none, both, d) = (ModSpec::none(), EdgeSpec::Both, LockSpec::assign_default());
+        global.assign(A, none, both, d, vec![Action::key(B)]);
+        global.assign(A, none, both, d.with(LockMod::Repeat), vec![Action::key(H)]);
+        engine(config, vec![global])
+    }
+
+    #[test]
+    fn repeat_matches_from_the_second_press() {
+        let mut e = repeat_engine();
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+        assert_eq!(
+            feed(&mut e, Input::up(A)),
+            vec![Output::Release(H), Output::Release(B)]
+        );
+        // 離した後の押しは、リピートではない
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn repeat_ends_when_another_key_is_pressed() {
+        let mut e = repeat_engine();
+        feed(&mut e, Input::down(A));
+        assert_eq!(feed(&mut e, Input::down(X)), vec![Output::Press(X)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn release_is_a_repeat_only_after_a_repeated_press() {
+        // key D-A = B / key U-R-A = H / key U-~R-A = X
+        let (config, mut global) = base();
+        let (none, d) = (ModSpec::none(), LockSpec::assign_default());
+        global.assign(A, none, EdgeSpec::Down, d, vec![Action::key(B)]);
+        let up = EdgeSpec::Up;
+        global.assign(A, none, up, d.with(LockMod::Repeat), vec![Action::key(H)]);
+        global.assign(
+            A,
+            none,
+            up,
+            d.without(LockMod::Repeat),
+            vec![Action::key(X)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(A));
+        assert_eq!(
+            feed(&mut e, Input::up(A)),
+            vec![Output::Press(X), Output::Release(X)]
+        );
+        feed(&mut e, Input::down(A));
+        feed(&mut e, Input::down(A));
+        assert_eq!(
+            feed(&mut e, Input::up(A)),
+            vec![Output::Press(H), Output::Release(H)]
+        );
+    }
+
+    #[test]
+    fn max_and_min_follow_the_show_state() {
+        // key MAX-A = B / key MIN-A = H
+        let (config, mut global) = base();
+        let (none, both, d) = (ModSpec::none(), EdgeSpec::Both, LockSpec::assign_default());
+        global.assign(
+            A,
+            none,
+            both,
+            d.with(LockMod::Maximized),
+            vec![Action::key(B)],
+        );
+        global.assign(
+            A,
+            none,
+            both,
+            d.with(LockMod::Minimized),
+            vec![Action::key(H)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+        feed(&mut e, Input::up(A));
+        e.set_show(true, false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        feed(&mut e, Input::up(A));
+        e.set_show(false, true);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+        feed(&mut e, Input::up(A));
+        e.set_show(false, false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn set_focus_tells_whether_the_window_changed() {
+        let (config, global) = base();
+        let mut e = engine(config, vec![global]);
+        assert!(e.set_focus(1, "a.exe:Edit", "t"));
+        assert!(!e.set_focus(1, "a.exe:Edit", "t"));
+        assert!(e.set_focus(1, "a.exe:Edit", "u"));
+        assert!(e.set_focus(2, "a.exe:Edit", "u"));
     }
 
     #[test]
