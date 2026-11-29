@@ -20,8 +20,9 @@ unsafe extern "system" {
 }
 
 fn main() {
-    // アイコン（res/newmayu.rc）を exe のリソースに入れる
-    embed_resource::compile("res/newmayu.rc", embed_resource::NONE)
+    // アイコンとマニフェスト（res/newmayu.rc）を exe のリソースに入れる。
+    // examples にも入れる（`cargo run --example keytable -- … --window` で同じ見た目を見るため）
+    embed_resource::compile_for_everything("res/newmayu.rc", embed_resource::NONE)
         .manifest_optional()
         .expect("res/newmayu.rc をコンパイルできない");
     println!("cargo:rerun-if-changed=res");
