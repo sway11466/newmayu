@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, KeymapId, LockMod, LockSpec,
-    ModSpec, ShowCommand, Target, ToWindow, Toggle, WindowOp,
+    ModSpec, ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
 };
 
 /// yamy の `Modifier::Type` の並び（ビットの位置）。
@@ -161,6 +161,16 @@ pub fn modified_key_text(name: &str, mods: ModSpec, edge: EdgeSpec, locks: LockS
 }
 
 /// 文字列の引数（yamy の `tstringq`）。`"` で囲み、制御文字などを `\` で書く。
+/// 文字列の引数。`$名前` はそのまま書く。
+fn str_arg(a: &StrArg) -> String {
+    match a {
+        StrArg::Literal(s) => quoted(s),
+        StrArg::Clipboard => "$Clipboard".to_string(),
+        StrArg::WindowClassName => "$WindowClassName".to_string(),
+        StrArg::WindowTitleName => "$WindowTitleName".to_string(),
+    }
+}
+
 pub fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -385,30 +395,30 @@ pub fn action_text(
             ],
         ),
         Action::Wait(ms) => func("Wait", &[ms.to_string()]),
-        Action::ClipboardCopy(text) => func("ClipboardCopy", &[quoted(text)]),
-        Action::SetImeString(text) => func("SetImeString", &[quoted(text)]),
+        Action::ClipboardCopy(text) => func("ClipboardCopy", &[str_arg(text)]),
+        Action::SetImeString(text) => func("SetImeString", &[str_arg(text)]),
         Action::HelpMessage(text) => {
             let (title, body) = match text {
-                Some(t) => (t.title.as_str(), t.body.as_str()),
-                None => ("", ""),
+                Some(t) => (str_arg(&t.title), str_arg(&t.body)),
+                None => (quoted(""), quoted("")),
             };
-            func("HelpMessage", &[quoted(title), quoted(body)])
+            func("HelpMessage", &[title, body])
         }
-        Action::HelpVariable(title) => func("HelpVariable", &[quoted(title)]),
+        Action::HelpVariable(title) => func("HelpVariable", &[str_arg(title)]),
         Action::ShellExecute(s) => func(
             "ShellExecute",
             &[
-                quoted(&s.operation),
-                quoted(&s.file),
-                quoted(&s.parameters),
-                quoted(&s.directory),
+                str_arg(&s.operation),
+                str_arg(&s.file),
+                str_arg(&s.parameters),
+                str_arg(&s.directory),
                 show(s.show).to_string(),
             ],
         ),
         Action::MayuDialog(s) => func("MayuDialog", &["log".to_string(), show(*s).to_string()]),
         Action::LogClear => "&LogClear".to_string(),
         Action::InvestigateCommand => "&InvestigateCommand".to_string(),
-        Action::LoadSetting(name) => func("LoadSetting", &[quoted(name)]),
+        Action::LoadSetting(name) => func("LoadSetting", &[str_arg(name)]),
         Action::DescribeBindings => "&DescribeBindings".to_string(),
         Action::EditNextModifier(mods, locks) => func(
             "EditNextModifier",
@@ -671,8 +681,8 @@ mod tests {
             t(&Action::ShellExecute(ShellExecute {
                 operation: "open".into(),
                 file: "a b".into(),
-                parameters: String::new(),
-                directory: String::new(),
+                parameters: "".into(),
+                directory: "".into(),
                 show: ShowCommand::ShowNormal
             })),
             "&ShellExecute(\"open\", \"a b\", \"\", \"\", showNormal) "
@@ -860,6 +870,18 @@ mod tests {
         assert_eq!(
             t(&Action::SetImeString("abc".into())),
             "&SetImeString(\"abc\") "
+        );
+        assert_eq!(
+            t(&Action::ClipboardCopy(StrArg::WindowClassName)),
+            "&ClipboardCopy($WindowClassName) "
+        );
+        assert_eq!(
+            t(&Action::ClipboardCopy(StrArg::WindowTitleName)),
+            "&ClipboardCopy($WindowTitleName) "
+        );
+        assert_eq!(
+            t(&Action::SetImeString(StrArg::Clipboard)),
+            "&SetImeString($Clipboard) "
         );
         assert_eq!(
             t(&Action::HelpVariable("n".into())),

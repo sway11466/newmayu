@@ -582,15 +582,15 @@ pub enum Action {
     /// 0 未満か 5000 を超えるなら止まらない（yamy と同じ）。
     Wait(i32),
     /// `&ClipboardCopy(文字列)`: クリップボードをその文字列にする。押したときだけ。
-    ClipboardCopy(String),
+    ClipboardCopy(StrArg),
     /// `&SetImeString(文字列)`: フォーカス窓の IME を通してその文字列を入れる。押したときだけ。
-    SetImeString(String),
+    SetImeString(StrArg),
     /// `&HelpMessage([タイトル, 本文])`: 案内の窓を出す。`None`（引数なし）なら消す。押したときだけ。
-    HelpMessage(Option<HelpText>),
+    HelpMessage(Option<HelpText<StrArg>>),
     /// `&HelpVariable(タイトル)`: `&Variable` の値を本文にして案内の窓を出す。押したときだけ。
-    HelpVariable(String),
+    HelpVariable(StrArg),
     /// `&ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)`: プログラムやファイルを開く。押したときだけ。
-    ShellExecute(ShellExecute),
+    ShellExecute(ShellExecute<StrArg>),
     /// `&MayuDialog(Log, 窓の出し方)`: ログダイアログを出す・隠す。押したときだけ。
     /// yamy の `Investigate`（調査ダイアログ）は newmayu に無いので読み込みエラー。
     MayuDialog(ShowCommand),
@@ -600,7 +600,7 @@ pub enum Action {
     InvestigateCommand,
     /// `&LoadSetting([名前])`: 設定を読み直す。名前があれば、設定の一覧でその名前の設定を選んでから。
     /// 空なら名前なし。押したときだけ。
-    LoadSetting(String),
+    LoadSetting(StrArg),
     /// `&DescribeBindings`: いまの窓で効いている割付をログに出す。押したときだけ。
     DescribeBindings,
     /// `&EditNextModifier(修飾)`: プレフィックス状態に入り、次のキーを指定の修飾が付いたものとして引く。
@@ -608,13 +608,39 @@ pub enum Action {
     EditNextModifier(ModSpec, LockSpec),
 }
 
-/// `&ShellExecute` の引数。空の文字列は yamy と同じく、操作なら `open`、それ以外なら NULL として渡す。
+/// 関数の文字列の引数（yamy の `StrExprArg`）。`$名前` は、関数が動くときに値へ置き換える。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShellExecute {
-    pub operation: String,
-    pub file: String,
-    pub parameters: String,
-    pub directory: String,
+pub enum StrArg {
+    /// 書いたままの文字列。
+    Literal(String),
+    /// `$Clipboard`: クリップボードの文字列。文字列が入っていなければ空。
+    Clipboard,
+    /// `$WindowClassName`: フォーカス窓のクラス名の列。
+    WindowClassName,
+    /// `$WindowTitleName`: フォーカス窓のタイトルの列。
+    WindowTitleName,
+}
+
+impl From<&str> for StrArg {
+    fn from(s: &str) -> Self {
+        StrArg::Literal(s.to_string())
+    }
+}
+
+impl From<String> for StrArg {
+    fn from(s: String) -> Self {
+        StrArg::Literal(s)
+    }
+}
+
+/// `&ShellExecute` の引数。空の文字列は yamy と同じく、操作なら `open`、それ以外なら NULL として渡す。
+/// `S` は、設定の中では [`StrArg`]、実行するときは値に置き換えた `String`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellExecute<S = String> {
+    pub operation: S,
+    pub file: S,
+    pub parameters: S,
+    pub directory: S,
     pub show: ShowCommand,
 }
 
@@ -636,10 +662,11 @@ pub enum ShowCommand {
 }
 
 /// 案内の窓に出す 2 段の文字列。
+/// `S` は、設定の中では [`StrArg`]、実行するときは値に置き換えた `String`。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HelpText {
-    pub title: String,
-    pub body: String,
+pub struct HelpText<S = String> {
+    pub title: S,
+    pub body: S,
 }
 
 /// `event 名 = 動作…` の名前。yamy の `Event`。キーマップごとに持つ。

@@ -60,8 +60,8 @@ use super::vkeys::vk_by_name;
 use crate::describe;
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, HelpText, Key, Keymap, KeymapId,
-    LockMod, LockSpec, ModSpec, ScanCode, ScanPrefix, ShellExecute, ShowCommand, Subst, Target,
-    ToWindow, Toggle, WindowMatch, WindowOp,
+    LockMod, LockSpec, ModSpec, ScanCode, ScanPrefix, ShellExecute, ShowCommand, StrArg, Subst,
+    Target, ToWindow, Toggle, WindowMatch, WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -330,11 +330,21 @@ impl Args<'_> {
     }
 
     /// 文字列 `"…"`。引用符の無い名前もそのまま文字列にする（default.mayu の
-    /// `&HelpMessage(Mayu, "…")`）。省略時は空。
-    fn string(&self, i: usize) -> Result<String> {
+    /// `&HelpMessage(Mayu, "…")`）。省略時は空。`$Clipboard` などは、動くときに値へ置き換える。
+    fn string(&self, i: usize) -> Result<StrArg> {
         match self.args.get(i) {
-            None => Ok(String::new()),
-            Some(Token::Str(s)) | Some(Token::Name(s)) => Ok(s.clone()),
+            None => Ok(StrArg::Literal(String::new())),
+            Some(Token::Str(s)) | Some(Token::Name(s)) => Ok(StrArg::Literal(s.clone())),
+            // yamy と同じく、名前は大文字・小文字を区別する
+            Some(Token::Builtin(name)) => match name.as_str() {
+                "Clipboard" => Ok(StrArg::Clipboard),
+                "WindowClassName" => Ok(StrArg::WindowClassName),
+                "WindowTitleName" => Ok(StrArg::WindowTitleName),
+                _ => self.loader.err(format!(
+                    "`&{}`: `${name}` は使えない（$Clipboard / $WindowClassName / $WindowTitleName）",
+                    self.fname
+                )),
+            },
             Some(t) => self.loader.err(format!(
                 "`&{}`: {} 番目の引数は文字列: `{t}`",
                 self.fname,
@@ -1502,9 +1512,10 @@ impl Loader {
                         };
                         a.no_more(2)?;
                         let (title, body) = (a.string(0)?, a.string(1)?);
-                        // yamy と同じく、どちらも空なら消す
-                        let text = (!title.is_empty() || !body.is_empty())
-                            .then_some(HelpText { title, body });
+                        // yamy と同じく、どちらも空なら消す（`$名前` が空かは動くときに見る）
+                        let empty = StrArg::Literal(String::new());
+                        let text =
+                            (title != empty || body != empty).then_some(HelpText { title, body });
                         out.push(Action::HelpMessage(text));
                         continue;
                     }
@@ -1833,6 +1844,14 @@ impl Loader {
                     }
                     args.push(Token::Str(s));
                 }
+                // `$名前`（yamy の load_ARGUMENT(StrExprArg)）
+                Some(Token::Sym("$")) => match cur.peek() {
+                    Some(Token::Name(s)) | Some(Token::Str(s)) if !s.is_empty() => {
+                        args.push(Token::Builtin(s.clone()));
+                        cur.next();
+                    }
+                    _ => args.push(Token::Sym("$")),
+                },
                 Some(t) => args.push(t.clone()),
                 None => return self.err("`)` が無い"),
             }
@@ -3241,7 +3260,7 @@ keymap Sub : Global"
         let c = load_ok(HELP_SRC);
         assert_eq!(
             only(global(&c), LCONTROL).actions,
-            vec![Action::HelpVariable(String::new())]
+            vec![Action::HelpVariable("".into())]
         );
     }
 
@@ -3276,7 +3295,7 @@ keymap Sub : Global"
                 operation: "open".into(),
                 file: "notepad.exe".into(),
                 parameters: "a b".into(),
-                directory: String::new(),
+                directory: "".into(),
                 show: ShowCommand::ShowMaximized,
             })]
         );
@@ -3307,11 +3326,6 @@ keymap Sub : Global"
                 .message
                 .contains("窓の出し方が不明")
         );
-    }
-
-    #[test]
-    fn shell_execute_does_not_read_argument_substitution() {
-        load_err("key A = &ShellExecute(open, $Clipboard, , , ShowNormal)");
     }
 
     #[test]
@@ -3413,7 +3427,7 @@ keymap Sub : Global"
         assert_eq!(
             only(global(&c), H).actions,
             vec![
-                Action::LoadSetting(String::new()),
+                Action::LoadSetting("".into()),
                 Action::LoadSetting("109 Emacs".into())
             ]
         );
@@ -3939,6 +3953,71 @@ key A = &Prefix(Sub, yes)"
                 .to_string()
                 .contains("&ClipboardCopy")
         );
+    }
+
+    // ---- 引数の $Clipboard / $WindowClassName / $WindowTitleName -------------
+
+    #[test]
+    fn string_arguments_read_the_builtin_names() {
+        let c = load_ok(concat!(
+            "key A = &ClipboardCopy($WindowClassName) &ClipboardCopy($WindowTitleName) \\\n",
+            "        &SetImeString($Clipboard) &LoadSetting($Clipboard) &HelpVariable($Clipboard)\n",
+            "key B = &ShellExecute(\"open\", $Clipboard,,, ShowNormal)\n",
+            "key H = &HelpMessage($WindowClassName, $WindowTitleName)\n",
+        ));
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                Action::ClipboardCopy(StrArg::WindowClassName),
+                Action::ClipboardCopy(StrArg::WindowTitleName),
+                Action::SetImeString(StrArg::Clipboard),
+                Action::LoadSetting(StrArg::Clipboard),
+                Action::HelpVariable(StrArg::Clipboard),
+            ]
+        );
+        assert_eq!(
+            only(global(&c), B).actions,
+            vec![Action::ShellExecute(ShellExecute {
+                operation: "open".into(),
+                file: StrArg::Clipboard,
+                parameters: "".into(),
+                directory: "".into(),
+                show: ShowCommand::ShowNormal,
+            })]
+        );
+        assert_eq!(
+            only(global(&c), H).actions,
+            vec![Action::HelpMessage(Some(HelpText {
+                title: StrArg::WindowClassName,
+                body: StrArg::WindowTitleName,
+            }))]
+        );
+    }
+
+    #[test]
+    fn a_quoted_dollar_name_is_a_plain_string() {
+        let c = load_ok("key A = &ClipboardCopy(\"$Clipboard\")");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::ClipboardCopy("$Clipboard".into())]
+        );
+    }
+
+    #[test]
+    fn an_unknown_builtin_name_is_an_error() {
+        assert!(
+            load_err("key A = &ClipboardCopy($Foo)")
+                .to_string()
+                .contains("$Foo")
+        );
+        // 大文字・小文字を区別する
+        assert!(
+            load_err("key A = &ClipboardCopy($clipboard)")
+                .to_string()
+                .contains("$clipboard")
+        );
+        // 文字列でない引数には書けない
+        load_err("key A = &Wait($Clipboard)");
     }
 
     // ---- &SetImeString -------------------------------------------------------

@@ -23,6 +23,9 @@ pub enum Token {
     Number(i64, String),
     /// `=` `+=` `C-` `*` `(` `)` `,` など。表記そのまま（大文字に正規化）。
     Sym(&'static str),
+    /// 関数の引数の `$名前`（`$Clipboard` など）。字句解析では作らず、引数を読むときに
+    /// `$` と次の語をまとめて作る。
+    Builtin(String),
 }
 
 impl fmt::Display for Token {
@@ -33,6 +36,7 @@ impl fmt::Display for Token {
             Token::Regex(s) => write!(f, "/{s}/"),
             Token::Number(_, s) => write!(f, "{s}"),
             Token::Sym(s) => write!(f, "{s}"),
+            Token::Builtin(s) => write!(f, "${s}"),
         }
     }
 }

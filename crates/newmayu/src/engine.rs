@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{
     Action, BasicMod, Config, Edge, EdgeSpec, EventKind, Func, HelpText, Key, KeymapId, LockMod,
-    LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand, Toggle,
+    LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand, StrArg, Toggle,
 };
 
 /// フックから届く 1 イベント。
@@ -156,6 +156,9 @@ pub struct Engine {
     focus: Vec<KeymapId>,
     /// フォーカスを持つ窓。同じ窓の通知を繰り返し受けても引き直さないために覚える。
     focus_hwnd: u64,
+    /// フォーカス窓のクラス名の列とタイトルの列（引数の `$WindowClassName` / `$WindowTitleName`）。
+    focus_class: String,
+    focus_title: String,
     /// フォーカス窓がコンソール（`ConsoleWindowClass`）。`&Sync` を出さない。
     focus_is_console: bool,
     /// いまキーを解決するキーマップ。通常は `focus` の先頭、`&Prefix` 後は遷移先。
@@ -202,6 +205,8 @@ impl Engine {
             config,
             focus,
             focus_hwnd: 0,
+            focus_class: String::new(),
+            focus_title: String::new(),
             focus_is_console: false,
             current,
             is_prefix: false,
@@ -250,6 +255,12 @@ impl Engine {
     /// フォーカスが移った。`class` `title` はフック DLL が作る列（`model::WindowMatch` 参照）。
     /// 一致する `window` キーマップを引き直し、`&Prefix` の途中なら捨てる。
     pub fn set_focus(&mut self, hwnd: u64, class: &str, title: &str) {
+        if self.focus_class != class {
+            self.focus_class = class.to_string();
+        }
+        if self.focus_title != title {
+            self.focus_title = title.to_string();
+        }
         self.focus_is_console = class
             .split(':')
             .any(|c| c.eq_ignore_ascii_case("ConsoleWindowClass"));
@@ -265,6 +276,16 @@ impl Engine {
     }
 
     /// 通常の解決の起点（窓に一致するキーマップ列の先頭）。
+    /// 文字列の引数を、今の値に置き換える（yamy の `StrExprArg::eval`）。
+    fn eval(&self, arg: &StrArg, os: &mut dyn Os) -> String {
+        match arg {
+            StrArg::Literal(s) => s.clone(),
+            StrArg::Clipboard => os.clipboard_text().unwrap_or_default(),
+            StrArg::WindowClassName => self.focus_class.clone(),
+            StrArg::WindowTitleName => self.focus_title.clone(),
+        }
+    }
+
     fn root(&self) -> KeymapId {
         self.focus.first().copied().unwrap_or(self.current)
     }
@@ -662,7 +683,8 @@ impl Engine {
             }
             Action::ClipboardCopy(text) => {
                 if edge == Edge::Down {
-                    os.set_clipboard_text(text);
+                    let text = self.eval(text, os);
+                    os.set_clipboard_text(&text);
                 }
             }
             Action::Variable { mag, inc } => {
@@ -762,24 +784,40 @@ impl Engine {
             }
             Action::HelpMessage(text) => {
                 if edge == Edge::Down {
+                    // yamy の funcHelpMessage: 値に置き換えた結果がどちらも空なら消す
+                    let text = text
+                        .as_ref()
+                        .map(|t| HelpText {
+                            title: self.eval(&t.title, os),
+                            body: self.eval(&t.body, os),
+                        })
+                        .filter(|t| !t.title.is_empty() || !t.body.is_empty());
                     os.output(Output::Help {
                         hwnd: self.focus_hwnd,
-                        text: text.clone(),
+                        text,
                     });
                 }
             }
             Action::SetImeString(text) => {
                 // yamy の funcSetImeString: 押したときだけ。フォーカス窓が無ければ何もしない
                 if edge == Edge::Down && self.focus_hwnd != 0 {
+                    let text = self.eval(text, os);
                     os.output(Output::SetImeString {
                         hwnd: self.focus_hwnd,
-                        text: text.clone(),
+                        text,
                     });
                 }
             }
             Action::ShellExecute(s) => {
                 if edge == Edge::Down {
-                    os.output(Output::ShellExecute(s.clone()));
+                    let s = ShellExecute {
+                        operation: self.eval(&s.operation, os),
+                        file: self.eval(&s.file, os),
+                        parameters: self.eval(&s.parameters, os),
+                        directory: self.eval(&s.directory, os),
+                        show: s.show,
+                    };
+                    os.output(Output::ShellExecute(s));
                 }
             }
             Action::MayuDialog(show) => {
@@ -799,7 +837,8 @@ impl Engine {
             }
             Action::LoadSetting(name) => {
                 if edge == Edge::Down {
-                    os.output(Output::LoadSetting(name.clone()));
+                    let name = self.eval(name, os);
+                    os.output(Output::LoadSetting(name));
                 }
             }
             Action::EditNextModifier(mods, locks) => {
@@ -819,10 +858,11 @@ impl Engine {
             }
             Action::HelpVariable(title) => {
                 if edge == Edge::Down {
+                    let title = self.eval(title, os);
                     os.output(Output::Help {
                         hwnd: self.focus_hwnd,
                         text: Some(HelpText {
-                            title: title.clone(),
+                            title,
                             body: self.variable.to_string(),
                         }),
                     });
@@ -2026,23 +2066,47 @@ mod tests {
     fn shell_execute_is_output_on_press() {
         let (config, mut global) = base();
         // key A = &ShellExecute(open, "notepad.exe", , , ShowNormal)
-        let s = crate::model::ShellExecute {
+        let s = |file: StrArg| ShellExecute {
             operation: "open".into(),
-            file: "notepad.exe".into(),
-            parameters: String::new(),
-            directory: String::new(),
-            show: crate::model::ShowCommand::ShowNormal,
+            file,
+            parameters: "".into(),
+            directory: "".into(),
+            show: ShowCommand::ShowNormal,
+        };
+        let out = |file: &str| {
+            Output::ShellExecute(ShellExecute {
+                operation: "open".into(),
+                file: file.into(),
+                parameters: String::new(),
+                directory: String::new(),
+                show: ShowCommand::ShowNormal,
+            })
         };
         global.assign(
             A,
             ModSpec::none(),
             EdgeSpec::Both,
             LockSpec::any(),
-            vec![Action::ShellExecute(s.clone())],
+            vec![Action::ShellExecute(s("notepad.exe".into()))],
+        );
+        // key B = &ShellExecute(open, $Clipboard, , , ShowNormal)
+        global.assign(
+            B,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::ShellExecute(s(StrArg::Clipboard))],
         );
         let mut e = engine(config, vec![global]);
-        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::ShellExecute(s)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![out("notepad.exe")]);
         assert_eq!(feed(&mut e, Input::up(A)), vec![]);
+
+        let mut os = FakeOs {
+            clipboard: Some("https://example.com/".into()),
+            ..FakeOs::default()
+        };
+        e.feed(Input::down(B), &mut os);
+        assert_eq!(os.out, vec![out("https://example.com/")]);
     }
 
     #[test]
@@ -2160,6 +2224,107 @@ mod tests {
     }
 
     #[test]
+    fn builtin_string_arguments_are_replaced_when_the_function_runs() {
+        let (config, mut global) = base();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        // key A = &SetImeString($Clipboard)
+        // key B = &ClipboardCopy($WindowClassName)
+        // key H = &ClipboardCopy($WindowTitleName)
+        global.assign(
+            A,
+            none,
+            both,
+            any,
+            vec![Action::SetImeString(StrArg::Clipboard)],
+        );
+        global.assign(
+            B,
+            none,
+            both,
+            any,
+            vec![Action::ClipboardCopy(StrArg::WindowClassName)],
+        );
+        global.assign(
+            H,
+            none,
+            both,
+            any,
+            vec![Action::ClipboardCopy(StrArg::WindowTitleName)],
+        );
+        let mut e = engine(config, vec![global]);
+        e.set_focus(0x1234, "x.exe:Edit", "無題");
+        let mut os = FakeOs {
+            clipboard: Some("一つ目".into()),
+            ..FakeOs::default()
+        };
+        let ime = |text: &str| Output::SetImeString {
+            hwnd: 0x1234,
+            text: text.into(),
+        };
+        e.feed(Input::down(A), &mut os);
+        e.feed(Input::up(A), &mut os);
+        // 値は設定を読んだときではなく、動くときのもの
+        os.clipboard = Some("二つ目".into());
+        e.feed(Input::down(A), &mut os);
+        e.feed(Input::up(A), &mut os);
+        // クリップボードに文字列が無ければ空
+        os.clipboard = None;
+        e.feed(Input::down(A), &mut os);
+        e.feed(Input::up(A), &mut os);
+        assert_eq!(os.out, vec![ime("一つ目"), ime("二つ目"), ime("")]);
+
+        e.feed(Input::down(B), &mut os);
+        assert_eq!(os.clipboard.as_deref(), Some("x.exe:Edit"));
+        e.feed(Input::up(B), &mut os);
+        e.feed(Input::down(H), &mut os);
+        assert_eq!(os.clipboard.as_deref(), Some("無題"));
+        e.feed(Input::up(H), &mut os);
+
+        // 同じ窓のままタイトルだけ変わっても追う
+        e.set_focus(0x1234, "x.exe:Edit", "a.txt");
+        e.feed(Input::down(H), &mut os);
+        assert_eq!(os.clipboard.as_deref(), Some("a.txt"));
+    }
+
+    #[test]
+    fn help_message_with_builtins_that_are_empty_hides_the_window() {
+        let (config, mut global) = base();
+        // key A = &HelpMessage($Clipboard, $Clipboard)
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::HelpMessage(Some(HelpText {
+                title: StrArg::Clipboard,
+                body: StrArg::Clipboard,
+            }))],
+        );
+        let mut e = engine(config, vec![global]);
+        let mut os = FakeOs::default();
+        e.feed(Input::down(A), &mut os);
+        e.feed(Input::up(A), &mut os);
+        os.clipboard = Some("x".into());
+        e.feed(Input::down(A), &mut os);
+        assert_eq!(
+            os.out,
+            vec![
+                Output::Help {
+                    hwnd: 0,
+                    text: None
+                },
+                Output::Help {
+                    hwnd: 0,
+                    text: Some(HelpText {
+                        title: "x".into(),
+                        body: "x".into()
+                    })
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn clipboard_copy_sets_the_clipboard_on_press() {
         let (config, mut global) = base();
         // key A = &ClipboardCopy("abc")
@@ -2214,15 +2379,18 @@ mod tests {
         // key H = &Variable(1, 42) &HelpVariable("繰り返し")
         let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
         let text = HelpText {
-            title: "T".into(),
-            body: "B".into(),
+            title: "T".to_string(),
+            body: "B".to_string(),
         };
         global.assign(
             A,
             none,
             both,
             any,
-            vec![Action::HelpMessage(Some(text.clone()))],
+            vec![Action::HelpMessage(Some(HelpText {
+                title: "T".into(),
+                body: "B".into(),
+            }))],
         );
         global.assign(B, none, both, any, vec![Action::HelpMessage(None)]);
         global.assign(
