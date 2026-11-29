@@ -135,6 +135,8 @@ pub enum Tone {
     Own,
     /// 親のキーマップから引き継いだ割り当て。ウィンドウ向けを選んでいるときの `def subst` も含む。
     Inherited,
+    /// レジストリの Scancode Map の入替（Windows が入れ替える）。窓の側で重ねる。
+    Registry,
 }
 
 /// 絵の上のキー 1 つに出す内容。

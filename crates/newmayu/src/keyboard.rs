@@ -51,13 +51,14 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use std::path::Path;
 
-use crate::keyedit::{self, Ctx, Source};
+use crate::keyedit::{self, Ctx, Source, SwapMethod};
 use crate::keytable::{Row, Tab};
 use crate::keyview::{self, CapScene, Detail, Shown, Tone};
 use crate::layout::{self, Layout, Rect, Show};
 use crate::log;
 use crate::model::{Config, Key, KeymapId};
 use crate::recorder::{Outcome, Recorder};
+use crate::scanmap::{self, Entry};
 
 // ---- 外からの窓口 ----
 
@@ -144,6 +145,7 @@ const FIELD_PAD: i32 = 6;
 
 const COMBO_W: i32 = 240;
 const COMBO_DROP_H: i32 = 300;
+const METHOD_W: i32 = 250;
 const NAV_W: i32 = 150;
 const NUMPAD_W: i32 = 90;
 const BAR_GAP: i32 = 16;
@@ -176,7 +178,17 @@ pub fn client_size(size: (i32, i32), dpi: u32) -> (i32, i32) {
     let q = scale(Q, dpi);
     let (ox, oy) = picture_origin(dpi);
     let bar = scale(
-        MARGIN + COMBO_W + BAR_GAP + BUTTON_W + BAR_GAP + NAV_W + BAR_GAP + NUMPAD_W + MARGIN,
+        MARGIN
+            + COMBO_W
+            + BAR_GAP
+            + METHOD_W
+            + BAR_GAP
+            + BUTTON_W
+            + BAR_GAP
+            + NAV_W
+            + BAR_GAP
+            + NUMPAD_W
+            + MARGIN,
         dpi,
     );
     (
@@ -199,6 +211,8 @@ const FILL_PLAIN: COLORREF = rgb(255, 255, 255);
 const FILL_OWN: COLORREF = rgb(207, 230, 255);
 const BORDER_OWN: COLORREF = rgb(74, 144, 217);
 const FILL_INHERITED: COLORREF = rgb(226, 226, 226);
+const FILL_REGISTRY: COLORREF = rgb(214, 240, 214);
+const BORDER_REGISTRY: COLORREF = rgb(76, 160, 76);
 const MARK: COLORREF = rgb(217, 115, 13);
 
 /// マークの直径。
@@ -372,6 +386,7 @@ unsafe fn paint_detail(dc: HDC, detail: Option<&Detail>, fonts: &Fonts, area: RE
             let (fill, border, text) = match (i >= 2, tone) {
                 (true, Tone::Own) => (FILL_OWN, BORDER_OWN, TEXT),
                 (true, Tone::Inherited) => (FILL_INHERITED, BORDER, TEXT_DIM),
+                (true, Tone::Registry) => (FILL_REGISTRY, BORDER_REGISTRY, TEXT),
                 _ => (FILL_PLAIN, BORDER, TEXT),
             };
             let pen = CreatePen(PS_SOLID, 1, border);
@@ -417,6 +432,7 @@ unsafe fn paint_cap(
         Tone::Plain => (FILL_PLAIN, BORDER, TEXT),
         Tone::Own => (FILL_OWN, BORDER_OWN, TEXT),
         Tone::Inherited => (FILL_INHERITED, BORDER, TEXT_DIM),
+        Tone::Registry => (FILL_REGISTRY, BORDER_REGISTRY, TEXT),
     };
     let border = if emph { BORDER_EMPH } else { border };
     let px = |r: &Rect| RECT {
@@ -531,6 +547,16 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const ID_COMBO: usize = 101;
 const ID_NAV: usize = 102;
 const ID_NUMPAD: usize = 103;
+const ID_METHOD: usize = 104;
+/// 新しく足す入替の方式。コンボボックスの並びと同じ。
+const METHODS: [(PCWSTR, SwapMethod); 3] = [
+    (w!("def subst で入れ替える"), SwapMethod::Subst),
+    (w!("キーマップの中で入れ替える"), SwapMethod::Keymap),
+    (
+        w!("レジストリで入れ替える（再起動で反映）"),
+        SwapMethod::Registry,
+    ),
+];
 /// ページを切り替えるタブ（キー入替・ショートカット）。
 const ID_TAB: usize = 110;
 const TAB_NAMES: [PCWSTR; 2] = [w!("キー入替"), w!("ショートカット")];
@@ -577,6 +603,10 @@ struct View {
     dpi: u32,
     fonts: Fonts,
     combo: HWND,
+    /// 新しく足す入替の方式を選ぶ欄。全体（Global）の「キー入替」でだけ出す。
+    method: HWND,
+    /// レジストリの Scancode Map の入替。絵を作り直すたびに読む。
+    registry: Vec<Entry>,
     chk_nav: HWND,
     chk_numpad: HWND,
     config: Arc<Config>,
@@ -623,6 +653,17 @@ impl View {
     fn rebuild(&mut self) {
         let keymap = self.ids.get(self.selected).copied().unwrap_or(KeymapId(0));
         self.scene = keyview::scene(&self.config, &self.layout, self.show, keymap);
+        // レジストリの入替を重ねる（Windows が先に入れ替えるので、`.mayu` の割り当てより前に効く）
+        self.registry = keyedit::read_scanmap();
+        for cap in &mut self.scene {
+            if let Some(e) = scanmap::find(&self.registry, cap.key) {
+                cap.shown = Shown::Key(match e.to {
+                    Some(to) => self.config.key_name(to),
+                    None => "無効".to_string(),
+                });
+                cap.tone = Tone::Registry;
+            }
+        }
         self.hot = None;
         self.picked = None;
         if self.pending.take().is_some() {
@@ -726,7 +767,12 @@ impl View {
 
     fn detail(&self) -> Option<Detail> {
         let cap = self.hot.or(self.picked).and_then(|i| self.scene.get(i))?;
-        Some(keyview::detail(&self.config, cap))
+        let mut detail = keyview::detail(&self.config, cap);
+        if cap.tone == Tone::Registry {
+            detail.method =
+                "レジストリ（Windows が入れ替える。書き換えは再起動で反映）".to_string();
+        }
+        Some(detail)
     }
 }
 
@@ -775,7 +821,7 @@ fn child(parent: HWND, class: PCWSTR, text: PCWSTR, style: u32, id: usize) -> Re
 
 /// 部品にフォントを付け、並べ、窓の大きさを絵に合わせる。
 fn place(hwnd: HWND) {
-    let Some((dpi, font, parts, size, tabs, list, buttons, tab)) = with_view(|v| {
+    let Some((dpi, font, parts, size, tabs, list, buttons, tab, method, global)) = with_view(|v| {
         (
             v.dpi,
             v.fonts.ui,
@@ -785,6 +831,8 @@ fn place(hwnd: HWND) {
             v.list,
             v.buttons,
             v.tab,
+            v.method,
+            v.keymap_id() == KeymapId(0),
         )
     }) else {
         return;
@@ -805,13 +853,16 @@ fn place(hwnd: HWND) {
     let mut x = MARGIN;
     for (part, w, y, h, visible) in [
         (combo, COMBO_W, bar, COMBO_DROP_H, true),
+        (method, METHOD_W, bar, COMBO_DROP_H, tab == 0 && global),
         // 「アプリを追加」は、キーマップを選ぶ欄の横に置く
         (buttons[APP_BUTTON], BUTTON_W, bar, BAR_H, true),
         (chk_nav, NAV_W, bar, BAR_H, tab == 0),
         (chk_numpad, NUMPAD_W, bar, BAR_H, tab == 0),
     ] {
         put(part, s(x), s(y), s(w), s(h), visible);
-        x += w + BAR_GAP;
+        if visible {
+            x += w + BAR_GAP;
+        }
     }
     let (cw, ch) = client_size(size, dpi);
     // 「ショートカット」の表は、絵と説明の所に置く。「キー入替」に表は無い
@@ -950,16 +1001,21 @@ fn perform(hwnd: HWND, act: Act) {
     }
     invalidate(hwnd);
     if let Act::Swap(from, to) = act
-        && let Some(scope) = with_view(|v| v.scope())
+        && let Some((scope, method)) = with_view(|v| (v.scope(), v.method))
         && let Some(source) = current_source()
     {
+        let sel = send(method, CB_GETCURSEL, 0, 0).max(0) as usize;
+        let method = METHODS.get(sel).map_or(SwapMethod::Subst, |m| m.1);
         Ctx {
             owner: hwnd,
             source: &source,
             scope: &scope,
             tab: Tab::Swap,
         }
-        .swap(from, to);
+        .swap(from, to, method);
+        // レジストリの入替は再読込が起きないので、ここで絵を作り直す
+        with_view(|v| v.rebuild());
+        invalidate(hwnd);
     }
 }
 
@@ -1018,6 +1074,17 @@ fn ui_thread() -> Result<(), String> {
         CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | tab,
         ID_COMBO,
     )?;
+    let method = child(
+        hwnd,
+        w!("COMBOBOX"),
+        w!(""),
+        CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | tab,
+        ID_METHOD,
+    )?;
+    for (name, _) in METHODS {
+        send(method, CB_ADDSTRING, 0, name.as_ptr() as isize);
+    }
+    send(method, CB_SETCURSEL, 0, 0);
     let chk_nav = child(
         hwnd,
         w!("BUTTON"),
@@ -1054,6 +1121,8 @@ fn ui_thread() -> Result<(), String> {
         dpi,
         fonts: Fonts::new(dpi),
         combo,
+        method,
+        registry: Vec::new(),
         chk_nav,
         chk_numpad,
         ids: keyview::selectable(&config),
@@ -1182,6 +1251,7 @@ fn on_command(hwnd: HWND, wp: WPARAM) {
                     v.rebuild();
                 }
             });
+            place(hwnd);
             reload_table(hwnd);
         }
         (ID_ADD | ID_EDIT | ID_DELETE | ID_APP, BN_CLICKED) => table_command(hwnd, id),

@@ -6,6 +6,8 @@
 //! - 表を出すとき・編集するときは、そのつど `.mayu` を読み直す（手で書き換えた後でも行番号がずれない）
 //! - 編集はファイルに書き、読み込めることを確かめてから本体に再読込させる。読み込めなければ元に戻す
 //! - キーの記録中は、本体のフックがキーを [`capture`] に渡し、エンジンには流さない
+//! - レジストリの Scancode Map（[`crate::scanmap`]）は、読むのはそのまま、書くのは管理者の権限で
+//!   `reg.exe` を動かす（権限の確認が出る）。書いた入替は Windows の再起動で効く
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,7 +15,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
@@ -26,13 +30,14 @@ use windows::Win32::UI::Controls::{
     NMLVCUSTOMDRAW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, VK_RETURN};
+use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWLP_USERDATA, GetWindowTextW, GetWindowThreadProcessId, IDYES, IsWindowVisible,
-    KillTimer, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostMessageW,
-    SW_HIDE, SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow, WM_ACTIVATE, WM_APP,
-    WM_COMMAND, WM_INITDIALOG, WM_NCDESTROY, WM_TIMER,
+    KillTimer, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
+    PostMessageW, SW_HIDE, SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow, WM_ACTIVATE,
+    WM_APP, WM_COMMAND, WM_INITDIALOG, WM_NCDESTROY, WM_TIMER,
 };
-use windows::core::{BOOL, HSTRING, PWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
 use crate::config::parser::{self, Trace};
 use crate::dialog::*;
@@ -40,6 +45,7 @@ use crate::engine::Input;
 use crate::keytable::{self, Doc, EditError, Edits, Method, Row, Tab};
 use crate::model::{Config, Edge, Key, KeymapId, LockState, ModState, ScanPrefix};
 use crate::recorder::{Outcome, Recorder};
+use crate::scanmap::{self, Entry};
 use crate::srcedit::{self, Enc};
 use crate::ui;
 
@@ -243,6 +249,18 @@ pub fn warn(owner: HWND, text: &str) {
     }
 }
 
+fn info(owner: HWND, text: &str) {
+    // SAFETY: 文字列は NUL 終端の UTF-16（HSTRING）。
+    unsafe {
+        MessageBoxW(
+            Some(owner),
+            &HSTRING::from(text),
+            &HSTRING::from(TITLE),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
 fn ask(owner: HWND, text: &str) -> bool {
     // SAFETY: 文字列は NUL 終端の UTF-16（HSTRING）。
     let r = unsafe {
@@ -308,6 +326,74 @@ fn apply(source: &Source, edits: &Edits) -> Result<(), String> {
     Ok(())
 }
 
+// ---- レジストリの Scancode Map ----
+
+const SCANMAP_KEY: &str = r"SYSTEM\CurrentControlSet\Control\Keyboard Layout";
+const SCANMAP_VALUE: &str = "Scancode Map";
+
+/// レジストリの Scancode Map の入替。値が無い・読めない・形が違うなら空。
+pub fn read_scanmap() -> Vec<Entry> {
+    let mut buf = vec![0u8; 4096];
+    let mut size = buf.len() as u32;
+    // SAFETY: 文字列は NUL 終端の UTF-16（HSTRING）。buf は書き込み先、size はその長さ。
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(SCANMAP_KEY),
+            &HSTRING::from(SCANMAP_VALUE),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if r.is_err() {
+        return Vec::new();
+    }
+    scanmap::parse(&buf[..size as usize]).unwrap_or_default()
+}
+
+/// Scancode Map を書く。管理者の権限で `reg.exe` を動かし、書けたことを読み直して確かめる。
+fn write_scanmap(owner: HWND, entries: &[Entry]) -> Result<(), String> {
+    let key = format!(r"HKLM\{SCANMAP_KEY}");
+    let params = if entries.is_empty() {
+        format!(r#"delete "{key}" /v "{SCANMAP_VALUE}" /f"#)
+    } else {
+        let bytes = scanmap::build(entries).ok_or("レジストリに書けないキーがある")?;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        format!(r#"add "{key}" /v "{SCANMAP_VALUE}" /t REG_BINARY /d {hex} /f"#)
+    };
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let exe = HSTRING::from(format!(r"{root}\System32\reg.exe"));
+    let params = HSTRING::from(params);
+    let verb = HSTRING::from("runas");
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: owner,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(exe.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: info は cbSize を埋めた SHELLEXECUTEINFOW。文字列はこの関数の間生きている。
+    if unsafe { ShellExecuteExW(&mut info) }.is_err() {
+        return Err("レジストリに書かなかった（管理者の権限の確認が取り消された）。".to_string());
+    }
+    if !info.hProcess.is_invalid() {
+        // SAFETY: ShellExecuteExW が返したプロセスのハンドル。待ってから閉じる。
+        unsafe {
+            WaitForSingleObject(info.hProcess, 30_000);
+            let _ = CloseHandle(info.hProcess);
+        }
+    }
+    if read_scanmap() != entries {
+        return Err("レジストリに書けなかった。".to_string());
+    }
+    Ok(())
+}
+
 // ---- 表のボタン ----
 
 /// 物理キー `from` のキー入替の行。全体なら `def subst` を先に探す。
@@ -327,6 +413,17 @@ fn swap_row(fresh: &Fresh, id: KeymapId, from: Key) -> Option<Row> {
                 .find(|r| r.method == Method::Keymap && is(r, after))
         })
         .cloned()
+}
+
+/// 絵から新しく足す入替の方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapMethod {
+    /// `def subst`。全体だけ。
+    Subst,
+    /// キーマップの中の `key`。
+    Keymap,
+    /// レジストリの Scancode Map。全体だけ。
+    Registry,
 }
 
 /// ボタンを押したときの状況。
@@ -391,14 +488,48 @@ impl Ctx<'_> {
     }
 
     /// 絵で選んだキーの入替を、すぐに書く。`from` は入れ替える物理キー、`to` は入替先の物理キー。
-    /// 同じキーなら、そのキーの入替を消す。押したキーは `def subst` を当てた後のキーにする
-    /// （押して出るキーが入替先）。足す行は、全体なら `def subst`、アプリならキーマップの中。
-    pub fn swap(&self, from: Key, to: Key) {
+    /// 同じキーなら、そのキーの入替を消す。
+    ///
+    /// 既に入替があれば、それが書かれている方式のまま変える（レジストリ、`def subst`、キーマップの中の順に探す）。
+    /// 無ければ `method` の方式で足す（レジストリと `def subst` は全体だけ。アプリならキーマップの中）。
+    /// `.mayu` に書く入替先は、`def subst` を当てた後のキー（押して出るキー）。レジストリはキーそのまま。
+    pub fn swap(&self, from: Key, to: Key, method: SwapMethod) {
         let Some((fresh, id)) = self.fresh() else {
             return;
         };
         let config = &fresh.config;
+        let global = id == KeymapId(0);
+        let mut registry = read_scanmap();
+        let in_registry = scanmap::find(&registry, from).is_some();
         let row = swap_row(&fresh, id, from);
+        if in_registry || (row.is_none() && global && method == SwapMethod::Registry) {
+            if !global {
+                warn(
+                    self.owner,
+                    "このキーはレジストリで入れ替わっている。全体（Global）を選んで変える。",
+                );
+                return;
+            }
+            if from == to {
+                if !in_registry {
+                    return;
+                }
+                scanmap::remove(&mut registry, from);
+            } else if !scanmap::writable(from) || !scanmap::writable(to) {
+                warn(self.owner, "このキーはレジストリでは入れ替えられない。");
+                return;
+            } else {
+                scanmap::set(&mut registry, from, Some(to));
+            }
+            match write_scanmap(self.owner, &registry) {
+                Ok(()) => info(
+                    self.owner,
+                    "レジストリに書いた。Windows を再起動すると効く。",
+                ),
+                Err(e) => warn(self.owner, &e),
+            }
+            return;
+        }
         if from == to {
             // 消せる入替が無ければ、選ぶのをやめただけ
             if let Some(row) = row.filter(|r| r.own && r.editable) {
@@ -417,7 +548,7 @@ impl Ctx<'_> {
             }
             Some(row) => keytable::update(fresh.doc(), id, Tab::Swap, &row, &rhs, &row.comment),
             None => {
-                let (lhs, method) = if id == KeymapId(0) {
+                let (lhs, method) = if global && method != SwapMethod::Keymap {
                     (config.key_name(from), Method::Subst)
                 } else {
                     (config.key_name(looked(config, from)), Method::Keymap)

@@ -18,6 +18,7 @@
 //! - `keytable`: 表の中身と、編集の書き出し（OS 非依存。yamy と異なる）
 //! - `srcedit`: `.mayu` の文字列を行単位で書き換える（OS 非依存。yamy と異なる）
 //! - `recorder`: 押したキーの並びの記録（OS 非依存。yamy と異なる）
+//! - `scanmap`: レジストリの Scancode Map の中身（OS 非依存。yamy と異なる）
 //! - `keyview`: キーボードの絵に出す中身（キーごとの割り当て。OS 非依存）
 //! - `layout` : キーボードの絵のデータ（キーの位置・大きさ・刻印。OS 非依存）
 //! - `help`   : 案内の窓（`&HelpMessage` / `&HelpVariable`。yamy と異なる）
@@ -39,6 +40,7 @@ pub mod model;
 pub mod notify;
 pub mod platform;
 pub mod recorder;
+pub mod scanmap;
 pub mod setting;
 pub mod setting_dialog;
 pub mod srcedit;
