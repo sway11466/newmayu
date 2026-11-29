@@ -5,7 +5,7 @@
 //!
 //! ページは 2 つ。「キー入替」は絵、「ショートカット」は表。
 //! 「キー入替」では、絵のキーをクリックすると入替先を選ぶ状態になり、絵の別のキーをクリックするか、
-//! 実際にキーを押すと、中身の入った編集のダイアログが出る（表と書き込みは [`crate::keyedit`]）。
+//! 実際にキーを押すと、すぐに書き込む。同じキーなら入替を消す（表と書き込みは [`crate::keyedit`]）。
 //!
 //! 窓は専用のスレッドで作り、そこでメッセージループを回す（案内の窓と同じ。フックを処理する
 //! メインスレッドを描画で止めないため）。閉じるとスレッドも終わり、次に開くときに立て直す。
@@ -142,7 +142,6 @@ const FIELD_GAP: i32 = 10;
 /// 欄の中の文字の左の余白。
 const FIELD_PAD: i32 = 6;
 
-const LABEL_W: i32 = 70;
 const COMBO_W: i32 = 240;
 const COMBO_DROP_H: i32 = 300;
 const NAV_W: i32 = 150;
@@ -177,7 +176,7 @@ pub fn client_size(size: (i32, i32), dpi: u32) -> (i32, i32) {
     let q = scale(Q, dpi);
     let (ox, oy) = picture_origin(dpi);
     let bar = scale(
-        MARGIN + LABEL_W + COMBO_W + BAR_GAP + NAV_W + BAR_GAP + NUMPAD_W + MARGIN,
+        MARGIN + COMBO_W + BAR_GAP + BUTTON_W + BAR_GAP + NAV_W + BAR_GAP + NUMPAD_W + MARGIN,
         dpi,
     );
     (
@@ -543,6 +542,8 @@ const ID_ADD: usize = 202;
 const ID_EDIT: usize = 203;
 const ID_DELETE: usize = 204;
 const ID_APP: usize = 205;
+/// [`BUTTONS`] の中の「アプリを追加」。
+const APP_BUTTON: usize = 3;
 const BUTTONS: [(usize, PCWSTR); 4] = [
     (ID_ADD, w!("追加(&A)...")),
     (ID_EDIT, w!("編集(&E)...")),
@@ -558,12 +559,10 @@ const WS_VSCROLL: u32 = 0x0020_0000;
 const CBS_DROPDOWNLIST: u32 = 0x3;
 const CBS_HASSTRINGS: u32 = 0x200;
 const BS_AUTOCHECKBOX: u32 = 0x3;
-const WS_GROUP: u32 = 0x0002_0000;
 const WS_BORDER: u32 = 0x0080_0000;
 const LVS_REPORT: u32 = 0x1;
 const LVS_SINGLESEL: u32 = 0x4;
 const LVS_SHOWSELALWAYS: u32 = 0x8;
-const SS_LEFT: u32 = 0x0;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_RESETCONTENT: u32 = 0x014B;
@@ -577,7 +576,6 @@ const BN_CLICKED: usize = 0;
 struct View {
     dpi: u32,
     fonts: Fonts,
-    label: HWND,
     combo: HWND,
     chk_nav: HWND,
     chk_numpad: HWND,
@@ -617,7 +615,7 @@ enum Act {
     Start,
     /// 選ぶのをやめる。
     Cancel,
-    /// 入替を決める（入れ替える物理キー, 入替先のキー）。
+    /// 入替を決める（入れ替える物理キー, 入替先の物理キー。同じなら入替を消す）。
     Swap(Key, Key),
 }
 
@@ -644,12 +642,9 @@ impl View {
         }
         let hit = self.hit(p);
         match (self.pending.take(), self.picked, hit) {
-            (Some(_), Some(from), Some(to)) if from != to => {
+            (Some(_), Some(from), Some(to)) => {
                 self.picked = None;
-                Act::Swap(
-                    self.scene[from].key,
-                    keyedit::looked(&self.config, self.scene[to].key),
-                )
+                Act::Swap(self.scene[from].key, self.scene[to].key)
             }
             (Some(_), _, _) => {
                 self.picked = None;
@@ -657,7 +652,8 @@ impl View {
             }
             (None, _, Some(i)) => {
                 self.picked = Some(i);
-                self.pending = Some(Recorder::new(true, true));
+                // 押した物理キーを知りたいので、`def subst` は当てない
+                self.pending = Some(Recorder::new(true, false));
                 Act::Start
             }
             (None, _, None) => {
@@ -694,7 +690,7 @@ impl View {
     fn guide(&self) -> String {
         match (&self.pending, self.picked.and_then(|i| self.scene.get(i))) {
             (Some(_), Some(cap)) => format!(
-                "「{}」の入替先: 絵のキーをクリックするか、キーを押す。入替を消すには「削除」。やめるには、同じキーをクリックするか Esc を長押しする。",
+                "「{}」の入替先: 絵のキーをクリックするか、キーを押す。同じキーなら入替を消す。やめるには、絵の外をクリックするか Esc を長押しする。",
                 cap.legend
             ),
             _ => "絵のキーをクリックすると、そのキーの入替先を決められる。".to_string(),
@@ -783,7 +779,7 @@ fn place(hwnd: HWND) {
         (
             v.dpi,
             v.fonts.ui,
-            [v.label, v.combo, v.chk_nav, v.chk_numpad],
+            [v.combo, v.chk_nav, v.chk_numpad],
             v.layout.size(v.show),
             v.tabs,
             v.list,
@@ -793,7 +789,7 @@ fn place(hwnd: HWND) {
     }) else {
         return;
     };
-    let [label, combo, chk_nav, chk_numpad] = parts;
+    let [combo, chk_nav, chk_numpad] = parts;
     let s = |v: i32| scale(v, dpi);
     // 位置と大きさはピクセル
     let put = |part: HWND, x: i32, y: i32, w: i32, h: i32, visible: bool| {
@@ -804,27 +800,18 @@ fn place(hwnd: HWND) {
             let _ = ShowWindow(part, if visible { SW_SHOW } else { SW_HIDE });
         }
     };
-    put(
-        tabs,
-        s(MARGIN),
-        s(MARGIN),
-        client_size(size, dpi).0 - 2 * s(MARGIN),
-        s(TAB_H),
-        true,
-    );
+    put(tabs, 0, s(MARGIN), client_size(size, dpi).0, s(TAB_H), true);
     let bar = MARGIN + TAB_H + GAP;
     let mut x = MARGIN;
     for (part, w, y, h, visible) in [
-        (label, LABEL_W, bar + 4, BAR_H - 4, true),
         (combo, COMBO_W, bar, COMBO_DROP_H, true),
+        // 「アプリを追加」は、キーマップを選ぶ欄の横に置く
+        (buttons[APP_BUTTON], BUTTON_W, bar, BAR_H, true),
         (chk_nav, NAV_W, bar, BAR_H, tab == 0),
         (chk_numpad, NUMPAD_W, bar, BAR_H, tab == 0),
     ] {
         put(part, s(x), s(y), s(w), s(h), visible);
-        x += w;
-        if part != label {
-            x += BAR_GAP;
-        }
+        x += w + BAR_GAP;
     }
     let (cw, ch) = client_size(size, dpi);
     // 「ショートカット」の表は、絵と説明の所に置く。「キー入替」に表は無い
@@ -833,14 +820,14 @@ fn place(hwnd: HWND) {
     let below = oy + size.1 * s(Q) + s(BELOW);
     put(list, ox, oy, list_w, below - s(GAP) - oy, tab != 0);
     keyedit::size_columns(list, list_w);
-    // 「キー入替」では、追加と編集は絵のクリックでするのでボタンを出さない
+    // 「キー入替」では、追加・編集・削除は絵のクリックでするのでボタンを出さない
     let mut x = ox;
     for (i, b) in buttons.into_iter().enumerate() {
-        let visible = tab != 0 || matches!(BUTTONS[i].0, ID_DELETE | ID_APP);
-        put(b, x, below, s(BUTTON_W), s(DETAIL_H), visible);
-        if visible {
-            x += s(BUTTON_W + BUTTON_GAP);
+        if i == APP_BUTTON {
+            continue;
         }
+        put(b, x, below, s(BUTTON_W), s(DETAIL_H), tab != 0);
+        x += s(BUTTON_W + BUTTON_GAP);
     }
     let mut rc = RECT {
         left: 0,
@@ -932,20 +919,6 @@ fn table_command(hwnd: HWND, id: usize) {
         scope: &scope,
         tab,
     };
-    if tab == Tab::Swap && id == ID_DELETE {
-        // 絵で選んでいるキーの入替を消す
-        let from = with_view(|v| {
-            v.pending = None;
-            v.picked.take().and_then(|i| v.scene.get(i)).map(|c| c.key)
-        })
-        .flatten();
-        perform(hwnd, Act::Cancel);
-        match from {
-            Some(from) => ctx.unswap(from),
-            None => keyedit::warn(hwnd, "絵のキーをクリックしてから「削除」を押す。"),
-        }
-        return;
-    }
     let row = keyedit::selected(list).and_then(|i| rows.get(i));
     match (id, row) {
         (ID_ADD, _) => ctx.add(),
@@ -1038,7 +1011,6 @@ fn ui_thread() -> Result<(), String> {
         };
         send(tabs, TCM_INSERTITEMW, i, &item as *const _ as isize);
     }
-    let label = child(hwnd, w!("STATIC"), w!("キーマップ"), SS_LEFT | WS_GROUP, 0)?;
     let combo = child(
         hwnd,
         w!("COMBOBOX"),
@@ -1081,7 +1053,6 @@ fn ui_thread() -> Result<(), String> {
     let mut view = View {
         dpi,
         fonts: Fonts::new(dpi),
-        label,
         combo,
         chk_nav,
         chk_numpad,

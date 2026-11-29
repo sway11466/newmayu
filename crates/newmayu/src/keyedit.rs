@@ -390,35 +390,42 @@ impl Ctx<'_> {
         }
     }
 
-    /// 絵で選んだキーの入替。`from` は入れ替える物理キー、`to` は入替先のキー（`def subst` を当てた後）。
-    /// そのキーの行が既にあれば編集、無ければ追加のダイアログを、中身を入れて出す。
+    /// 絵で選んだキーの入替を、すぐに書く。`from` は入れ替える物理キー、`to` は入替先の物理キー。
+    /// 同じキーなら、そのキーの入替を消す。押したキーは `def subst` を当てた後のキーにする
+    /// （押して出るキーが入替先）。足す行は、全体なら `def subst`、アプリならキーマップの中。
     pub fn swap(&self, from: Key, to: Key) {
         let Some((fresh, id)) = self.fresh() else {
             return;
         };
         let config = &fresh.config;
-        let after = looked(config, from);
-        let rhs = config.key_name(to);
-        match swap_row(&fresh, id, from) {
-            Some(row) => self.edit_in(&fresh, id, &row, Some(rhs)),
-            None => self.add_in(
-                &fresh,
-                id,
-                Some((config.key_name(from), config.key_name(after))),
-                rhs,
-            ),
-        }
-    }
-
-    /// 絵で選んだキーの入替を消す。
-    pub fn unswap(&self, from: Key) {
-        let Some((fresh, id)) = self.fresh() else {
+        let row = swap_row(&fresh, id, from);
+        if from == to {
+            // 消せる入替が無ければ、選ぶのをやめただけ
+            if let Some(row) = row.filter(|r| r.own && r.editable) {
+                self.finish(keytable::remove(fresh.doc(), &row));
+            }
             return;
-        };
-        match swap_row(&fresh, id, from) {
-            Some(row) => self.delete_in(&fresh, &row),
-            None => warn(self.owner, "このキーには、消せる入替が無い。"),
         }
+        let rhs = config.key_name(looked(config, to));
+        let result = match row {
+            Some(row) if !row.editable => {
+                warn(
+                    self.owner,
+                    "このキーの割り当ては、画面では変えられない。`.mayu` を直接編集する。",
+                );
+                return;
+            }
+            Some(row) => keytable::update(fresh.doc(), id, Tab::Swap, &row, &rhs, &row.comment),
+            None => {
+                let (lhs, method) = if id == KeymapId(0) {
+                    (config.key_name(from), Method::Subst)
+                } else {
+                    (config.key_name(looked(config, from)), Method::Keymap)
+                };
+                keytable::add(fresh.doc(), id, Tab::Swap, &lhs, &rhs, "", method, false)
+            }
+        };
+        self.finish(result);
     }
 
     /// 「追加」。
@@ -426,36 +433,18 @@ impl Ctx<'_> {
         let Some((fresh, id)) = self.fresh() else {
             return;
         };
-        self.add_in(&fresh, id, None, String::new());
-    }
-
-    /// 追加のダイアログ。`lhs_by_method` は、絵で選んだキーの左辺の書き方
-    /// （`def subst` のとき, キーマップの中のとき）。
-    fn add_in(
-        &self,
-        fresh: &Fresh,
-        id: KeymapId,
-        lhs_by_method: Option<(String, String)>,
-        rhs: String,
-    ) {
         let global = id == KeymapId(0);
-        let method = if self.tab == Tab::Swap && global {
-            Method::Subst
-        } else {
-            Method::Keymap
-        };
         let mut form = Form {
-            lhs: match (&lhs_by_method, method) {
-                (Some((subst, _)), Method::Subst) => subst.clone(),
-                (Some((_, keymap)), Method::Keymap) => keymap.clone(),
-                (None, _) => String::new(),
-            },
-            rhs,
+            lhs: String::new(),
+            rhs: String::new(),
             comment: String::new(),
-            method,
+            method: if self.tab == Tab::Swap && global {
+                Method::Subst
+            } else {
+                Method::Keymap
+            },
             lhs_fixed: false,
             method_fixed: !(self.tab == Tab::Swap && global),
-            lhs_by_method,
         };
         if !run_form(self.owner, &mut form, &fresh.config, id, self.tab) {
             return;
@@ -493,11 +482,6 @@ impl Ctx<'_> {
         if !self.still(&fresh, id, row) {
             return;
         }
-        self.edit_in(&fresh, id, row, None);
-    }
-
-    /// 編集のダイアログ。`rhs` があれば、割り当ての欄にそれを入れて出す。
-    fn edit_in(&self, fresh: &Fresh, id: KeymapId, row: &Row, rhs: Option<String>) {
         if !row.editable {
             warn(
                 self.owner,
@@ -507,12 +491,11 @@ impl Ctx<'_> {
         }
         let mut form = Form {
             lhs: row.lhs.clone(),
-            rhs: rhs.unwrap_or_else(|| row.rhs.clone()),
+            rhs: row.rhs.clone(),
             comment: row.comment.clone(),
             method: row.method,
             lhs_fixed: true,
             method_fixed: true,
-            lhs_by_method: None,
         };
         if !run_form(self.owner, &mut form, &fresh.config, id, self.tab) {
             return;
@@ -535,10 +518,6 @@ impl Ctx<'_> {
         if !self.still(&fresh, id, row) {
             return;
         }
-        self.delete_in(&fresh, row);
-    }
-
-    fn delete_in(&self, fresh: &Fresh, row: &Row) {
         if !row.own {
             warn(
                 self.owner,
@@ -685,9 +664,6 @@ struct Form {
     lhs_fixed: bool,
     /// 方式は変えられない。
     method_fixed: bool,
-    /// 絵で選んだキーの、方式ごとの左辺（`def subst` のとき, キーマップの中のとき）。
-    /// 方式を替えたら左辺をこれに替える。
-    lhs_by_method: Option<(String, String)>,
 }
 
 const IDC_LHS: i32 = 301;
@@ -706,7 +682,6 @@ const CBS_DROPDOWNLIST: u32 = 0x3;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
-const CBN_SELCHANGE: usize = 1;
 const EM_SETREADONLY: u32 = 0x00CF;
 const TIMER_ID: usize = 1;
 
@@ -1014,24 +989,7 @@ unsafe extern "system" fn form_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         }
         WM_COMMAND => {
             if let Some(s) = state::<FormState>(dlg) {
-                let code = (w.0 >> 16) & 0xffff;
-                if loword(w) == IDC_METHOD {
-                    // 方式を替えたら、絵で選んだキーの左辺をその方式の書き方にする
-                    if code == CBN_SELCHANGE
-                        && let Some((subst, keymap)) = &s.form.lhs_by_method
-                        && let Some(h) = item(dlg, IDC_LHS)
-                    {
-                        set_text(
-                            h,
-                            match s.method(dlg) {
-                                Method::Subst => subst,
-                                Method::Keymap => keymap,
-                            },
-                        );
-                    }
-                } else {
-                    s.command(dlg, loword(w));
-                }
+                s.command(dlg, loword(w));
             }
             1
         }
