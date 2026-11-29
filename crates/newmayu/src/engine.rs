@@ -20,8 +20,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{
-    Action, BasicMod, Config, Edge, EdgeSpec, EventKind, Func, HelpText, Key, KeymapId, LockMod,
-    LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand, StrArg, Toggle,
+    Action, BasicMod, Config, Edge, EdgeSpec, EventKind, ForegroundMatch, Func, HelpText, Key,
+    KeymapId, LockMod, LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand, StrArg,
+    Toggle,
 };
 
 /// フックから届く 1 イベント。
@@ -75,6 +76,8 @@ pub enum Output {
     },
     /// `&ShellExecute`: プログラムやファイルを開く。
     ShellExecute(ShellExecute),
+    /// `&SetForegroundWindow`: 条件に合う最初のトップレベルの窓を前面にする。
+    SetForegroundWindow(ForegroundMatch),
     /// `&SetImeString`: フォーカス窓（`hwnd`）の IME を通して文字列を入れる。
     SetImeString {
         hwnd: u64,
@@ -796,6 +799,11 @@ impl Engine {
                         hwnd: self.focus_hwnd,
                         text,
                     });
+                }
+            }
+            Action::SetForegroundWindow(m) => {
+                if edge == Edge::Down {
+                    os.output(Output::SetForegroundWindow(m.clone()));
                 }
             }
             Action::SetImeString(text) => {
@@ -2322,6 +2330,27 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn set_foreground_window_is_output_on_press() {
+        use crate::model::WindowOp;
+        let (config, mut global) = base();
+        // key A = &SetForegroundWindow(/Notepad/)
+        let m = ForegroundMatch::new("Notepad", WindowOp::And, ".*").unwrap();
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::SetForegroundWindow(m.clone())],
+        );
+        let mut e = engine(config, vec![global]);
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::SetForegroundWindow(m)]
+        );
+        assert_eq!(feed(&mut e, Input::up(A)), vec![]);
     }
 
     #[test]

@@ -397,6 +397,19 @@ pub fn action_text(
         Action::Wait(ms) => func("Wait", &[ms.to_string()]),
         Action::ClipboardCopy(text) => func("ClipboardCopy", &[str_arg(text)]),
         Action::SetImeString(text) => func("SetImeString", &[str_arg(text)]),
+        // yamy は正規表現を `/` で囲まずに書く
+        Action::SetForegroundWindow(m) => func(
+            "SetForegroundWindow",
+            &[
+                m.class_src().to_string(),
+                match m.op() {
+                    WindowOp::And => "&&",
+                    WindowOp::Or => "||",
+                }
+                .to_string(),
+                m.title_src().to_string(),
+            ],
+        ),
         Action::HelpMessage(text) => {
             let (title, body) = match text {
                 Some(t) => (str_arg(&t.title), str_arg(&t.body)),
@@ -588,7 +601,7 @@ impl Describer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{HelpText, Key, Keymap, ShellExecute, WindowMatch};
+    use crate::model::{ForegroundMatch, HelpText, Key, Keymap, ShellExecute, WindowMatch};
 
     const A: Key = Key::plain(0x1e);
     const B: Key = Key::plain(0x30);
@@ -870,6 +883,18 @@ mod tests {
         assert_eq!(
             t(&Action::SetImeString("abc".into())),
             "&SetImeString(\"abc\") "
+        );
+        assert_eq!(
+            t(&Action::SetForegroundWindow(
+                ForegroundMatch::new("Notepad", WindowOp::And, ".*").unwrap()
+            )),
+            "&SetForegroundWindow(Notepad, &&, .*) "
+        );
+        assert_eq!(
+            t(&Action::SetForegroundWindow(
+                ForegroundMatch::new("a", WindowOp::Or, "b").unwrap()
+            )),
+            "&SetForegroundWindow(a, ||, b) "
         );
         assert_eq!(
             t(&Action::ClipboardCopy(StrArg::WindowClassName)),

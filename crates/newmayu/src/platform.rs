@@ -142,6 +142,7 @@ pub fn send(outputs: &[Output]) {
             | Output::Help { .. }
             | Output::ShellExecute(_)
             | Output::SetImeString { .. }
+            | Output::SetForegroundWindow(_)
             | Output::MayuDialog(_)
             | Output::LogClear
             | Output::InvestigateCommand

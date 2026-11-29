@@ -108,6 +108,7 @@
 - &Toggle と L0-〜L9-：`key F1 = &Toggle(Lock0)` と `key L0-A = B` のような割り当てで、F1 を押して離すと A で B が出るようになり、もう一度 F1 で元に戻る。ロック中に「再読込」しても、ロックは続く。
 - &SetImeString：`key A = &SetImeString("日本語")` のような割り当てで、メモ帳などで A を押すと「日本語」が入る。IME がオフのときに押しても入り、IME はオフのまま。管理者権限で動く窓では何も起きず、1 秒ほどでキーが効くように戻る。
 - 引数の `$Clipboard` / `$WindowClassName` / `$WindowTitleName`：`key A = &ShellExecute("open", $Clipboard,,, ShowNormal)` で、クリップボードの URL がブラウザで開く。`key B = &ClipboardCopy($WindowClassName)` / `($WindowTitleName)` で、フォーカス窓のクラス名・タイトルがクリップボードに入る。
+- &SetForegroundWindow：メモ帳を開いて別の窓を前面にし、`key A = &SetForegroundWindow(/Notepad/)` の A を押すと、メモ帳が前面に来る。合う窓が無ければ何も起きない。
 
 ## parking lot
 

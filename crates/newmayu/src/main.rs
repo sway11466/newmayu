@@ -288,6 +288,7 @@ impl Pressed {
                 | Output::Help { .. }
                 | Output::ShellExecute(_)
                 | Output::SetImeString { .. }
+                | Output::SetForegroundWindow(_)
                 | Output::MayuDialog(_)
                 | Output::LogClear
                 | Output::InvestigateCommand
@@ -395,6 +396,10 @@ impl Os for Exec<'_> {
             Output::ShellExecute(s) => {
                 self.flush();
                 window::shell_execute(s);
+            }
+            Output::SetForegroundWindow(m) => {
+                self.flush();
+                window::set_foreground_window(&m);
             }
             Output::SetImeString { hwnd, text } => {
                 self.flush();

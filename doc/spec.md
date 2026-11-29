@@ -115,7 +115,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&WindowSetAlpha(alpha)` | 半透明化の切り替え（0 透明〜100 不透明）。-1 で全部戻す | ○ | |
 | `&WindowRedraw` | 再描画 | ○ | |
 | `&WindowIdentify` | クラス名・タイトル・位置と大きさをログに出す | ○ | |
-| `&SetForegroundWindow(/クラス/ [, &&\|\|\|, /タイトル/])` | yamy 固有。一致する窓を前面にする | × | |
+| `&SetForegroundWindow(/クラス/ [, &&\|\|\|, /タイトル/])` | yamy 固有。一致する窓を前面にする | ○ | |
 | `&PostMessage(宛先, message, wParam, lParam)` | 窓にメッセージを送る。宛先は ToItself / ToMainWindow / ToOverlappedWindow / ToParentWindow / 正の数（N 代上の親） | △ | 数での指定は未対応 |
 
 ### マウス・クリップボード・IME

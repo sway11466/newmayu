@@ -8,6 +8,7 @@ use newmayu_ipc::{
     COMMAND_MESSAGE_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS, COMMAND_SET_IME_STRING,
     IME_STRING_PIPE_NAME,
 };
+use std::ffi::c_void;
 use windows::Win32::Foundation::{
     COLORREF, CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HGLOBAL, HWND, LPARAM,
     POINT, RECT, WAIT_OBJECT_0, WPARAM,
@@ -29,11 +30,17 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_TYPE_BYTE,
 };
+use windows::Win32::System::Threading::AttachThreadInput;
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SystemParametersInfoW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetParent, GetWindowLongPtrW,
     GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic, IsWindow,
@@ -45,10 +52,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, WM_SYSCOMMAND, WS_CHILD, WS_EX_LAYERED, WS_EX_MDICHILD,
     WS_EX_TOPMOST,
 };
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR};
 
 use crate::engine::Output;
-use crate::model::{Func, Gravity, ShellExecute, ShowCommand, Target, ToWindow, Toggle};
+use crate::model::{
+    ForegroundMatch, Func, Gravity, ShellExecute, ShowCommand, Target, ToWindow, Toggle, WindowOp,
+};
 
 /// `&WindowVMaximize` / `&WindowHMaximize` で覚えた元の位置（yamy の `WindowPosition`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -741,6 +750,87 @@ pub(crate) fn post_command(hwnd: HWND, command: usize, value: isize) -> bool {
     }
     // SAFETY: 窓ハンドルを渡すだけ。無効なら失敗する。
     unsafe { PostMessageW(Some(hwnd), message, WPARAM(command), LPARAM(value)) }.is_ok()
+}
+
+/// `&SetForegroundWindow`: トップレベルの窓を手前から順に調べ、最初に条件に合った窓を前面にする
+/// （yamy の funcSetForegroundWindow）。見えていない窓も調べる。合う窓が無ければ何もしない。
+pub fn set_foreground_window(m: &ForegroundMatch) {
+    struct Found<'a> {
+        m: &'a ForegroundMatch,
+        hwnd: HWND,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam は下の EnumWindows に渡した Found で、列挙の間生きている。
+        let found = unsafe { &mut *(lparam.0 as *mut Found) };
+        // yamy の GANA_MAX_ATOM_LENGTH
+        let mut name = [0u16; 256];
+        // SAFETY: name は書き込み先。窓ハンドルは列挙で渡されたもの。
+        let n = unsafe { GetClassNameW(hwnd, &mut name) };
+        if n <= 0 {
+            return BOOL::from(true);
+        }
+        let class = String::from_utf16_lossy(&name[..n as usize]);
+        // yamy と同じく、タイトルは `&&` のときだけ取る
+        let title = if found.m.op() == WindowOp::And {
+            // SAFETY: 同上。
+            let n = unsafe { GetWindowTextW(hwnd, &mut name) }.max(0);
+            String::from_utf16_lossy(&name[..n as usize])
+        } else {
+            String::new()
+        };
+        if !found.m.matches(&class, &title) {
+            return BOOL::from(true);
+        }
+        found.hwnd = hwnd;
+        BOOL::from(false)
+    }
+    let mut found = Found {
+        m,
+        hwnd: HWND::default(),
+    };
+    // SAFETY: found はこの呼び出しの間生きている。途中で止めるとエラーが返るが、結果は found にある。
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Found as isize)) };
+    if !found.hwnd.0.is_null() {
+        force_foreground(found.hwnd);
+    }
+}
+
+/// 窓を前面にする（yamy の windowstool.cpp の setForegroundWindow）。
+/// 今の前面の窓のスレッドに相手のスレッドの入力をつなぎ、前面に出させない待ち時間を
+/// いったん 0 にしてから呼ぶ。
+fn force_foreground(hwnd: HWND) {
+    let no_update = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    // SAFETY: 窓ハンドルと値を渡すだけ。timeout はこの関数の間生きている。
+    unsafe {
+        let foreground = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let target = GetWindowThreadProcessId(hwnd, None);
+        let _ = AttachThreadInput(target, foreground, true);
+
+        let mut timeout: u32 = 0;
+        let got = SystemParametersInfoW(
+            SPI_GETFOREGROUNDLOCKTIMEOUT,
+            0,
+            Some(&mut timeout as *mut u32 as *mut c_void),
+            no_update,
+        )
+        .is_ok();
+        if got {
+            let _ = SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, None, no_update);
+        }
+
+        let _ = SetForegroundWindow(hwnd);
+
+        if got {
+            // 値はポインタの引数にそのまま載せて渡す（Win32 の決まり）
+            let _ = SystemParametersInfoW(
+                SPI_SETFOREGROUNDLOCKTIMEOUT,
+                0,
+                Some(timeout as usize as *mut c_void),
+                no_update,
+            );
+        }
+        let _ = AttachThreadInput(target, foreground, false);
+    }
 }
 
 /// `&ShellExecute`: yamy の Engine::shellExecute。yamy はキー処理から外して本体の窓で呼ぶので、

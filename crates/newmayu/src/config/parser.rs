@@ -27,6 +27,7 @@
 //!                                              #        | &Toggle(LockN [, on|off|toggle])
 //!                                              #        | &Wait(ミリ秒) | &ClipboardCopy("文字列")
 //!                                              #        | &SetImeString("文字列")
+//!                                              #        | &SetForegroundWindow(/クラス/ [, &&|||, /タイトル/])
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
 //!                                              #        | &ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)
@@ -59,9 +60,9 @@ use super::lexer::{Line, Token, tokenize};
 use super::vkeys::vk_by_name;
 use crate::describe;
 use crate::model::{
-    Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, HelpText, Key, Keymap, KeymapId,
-    LockMod, LockSpec, ModSpec, ScanCode, ScanPrefix, ShellExecute, ShowCommand, StrArg, Subst,
-    Target, ToWindow, Toggle, WindowMatch, WindowOp,
+    Action, BasicMod, Config, EdgeSpec, EventKind, ForegroundMatch, Func, Gravity, HelpText, Key,
+    Keymap, KeymapId, LockMod, LockSpec, ModSpec, ScanCode, ScanPrefix, ShellExecute, ShowCommand,
+    StrArg, Subst, Target, ToWindow, Toggle, WindowMatch, WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -1471,6 +1472,35 @@ impl Loader {
                             return self.err("`&ClipboardCopy`: 1 番目の引数（文字列）が無い");
                         }
                         out.push(Action::ClipboardCopy(a.string(0)?));
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("SetForegroundWindow") {
+                        let args = self.load_args(cur)?;
+                        let a = Args {
+                            fname: &fname,
+                            args: &args,
+                            loader: self,
+                        };
+                        a.no_more(3)?;
+                        // yamy と同じく、2 番目を省くと `&&`、3 番目を省くと `/.*/`
+                        let class = self.regex_of(args.first())?;
+                        let op = match args.get(1) {
+                            None | Some(Token::Sym("&&")) => WindowOp::And,
+                            Some(Token::Sym("||")) => WindowOp::Or,
+                            Some(t) => {
+                                return self.err(format!(
+                                    "`&SetForegroundWindow`: 2 番目の引数は `&&` か `||`: `{t}`"
+                                ));
+                            }
+                        };
+                        let title = match args.get(2) {
+                            None => ".*".to_string(),
+                            t => self.regex_of(t)?,
+                        };
+                        match ForegroundMatch::new(&class, op, &title) {
+                            Ok(m) => out.push(Action::SetForegroundWindow(m)),
+                            Err(e) => return self.err(format!("正規表現が読めない: {e}")),
+                        }
                         continue;
                     }
                     if fname.eq_ignore_ascii_case("SetImeString") {
@@ -4018,6 +4048,44 @@ key A = &Prefix(Sub, yes)"
         );
         // 文字列でない引数には書けない
         load_err("key A = &Wait($Clipboard)");
+    }
+
+    // ---- &SetForegroundWindow ------------------------------------------------
+
+    #[test]
+    fn set_foreground_window_reads_class_operator_and_title() {
+        let c = load_ok(concat!(
+            "key A = &SetForegroundWindow(/Notepad/) &SetForegroundWindow(/Notepad/, &&, /無題/) \\\n",
+            "        &SetForegroundWindow(/Notepad/, ||, /無題/) &SetForegroundWindow(/Notepad/, ||)\n",
+        ));
+        let m = |op, title| {
+            Action::SetForegroundWindow(ForegroundMatch::new("Notepad", op, title).unwrap())
+        };
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                m(WindowOp::And, ".*"),
+                m(WindowOp::And, "無題"),
+                m(WindowOp::Or, "無題"),
+                m(WindowOp::Or, ".*"),
+            ]
+        );
+    }
+
+    #[test]
+    fn set_foreground_window_rejects_bad_arguments() {
+        let err = |src: &str| load_err(src).to_string();
+        // クラスの正規表現は省けない
+        err("key A = &SetForegroundWindow");
+        err("key A = &SetForegroundWindow(\"Notepad\")");
+        assert!(
+            err("key A = &SetForegroundWindow(/a/, and, /b/)").contains("&SetForegroundWindow")
+        );
+        err("key A = &SetForegroundWindow(/a/, &&, \"b\")");
+        assert!(err("key A = &SetForegroundWindow(/(/)").contains("正規表現"));
+        assert!(
+            err("key A = &SetForegroundWindow(/a/, &&, /b/, /c/)").contains("&SetForegroundWindow")
+        );
     }
 
     // ---- &SetImeString -------------------------------------------------------

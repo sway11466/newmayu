@@ -510,6 +510,61 @@ impl PartialEq for WindowMatch {
 }
 impl Eq for WindowMatch {}
 
+/// `&SetForegroundWindow` の窓の条件（yamy の `enumWindowsForSetForegroundWindow`）。
+///
+/// 照合する相手は、トップレベルの窓そのもののクラス名とタイトル。`window` 文と違い、
+/// 正規表現は大文字小文字を区別する。文字列のどこかに一致すればよい。
+#[derive(Clone, Debug)]
+pub struct ForegroundMatch {
+    class: Regex,
+    title: Regex,
+    class_src: String,
+    title_src: String,
+    op: WindowOp,
+}
+
+impl ForegroundMatch {
+    /// 正規表現が読めなければその理由を返す。
+    pub fn new(class: &str, op: WindowOp, title: &str) -> Result<ForegroundMatch, String> {
+        let build = |src: &str| Regex::new(src).map_err(|e| format!("/{src}/: {e}"));
+        Ok(ForegroundMatch {
+            class: build(class)?,
+            title: build(title)?,
+            class_src: class.to_string(),
+            title_src: title.to_string(),
+            op,
+        })
+    }
+
+    /// yamy と同じく、`&&` ならクラス名とタイトルの両方が合う窓。
+    /// `||` ならクラス名もタイトルも見ずに、どの窓にも合う。
+    pub fn matches(&self, class: &str, title: &str) -> bool {
+        match self.op {
+            WindowOp::And => self.class.is_match(class) && self.title.is_match(title),
+            WindowOp::Or => true,
+        }
+    }
+
+    pub fn class_src(&self) -> &str {
+        &self.class_src
+    }
+    pub fn title_src(&self) -> &str {
+        &self.title_src
+    }
+    pub fn op(&self) -> WindowOp {
+        self.op
+    }
+}
+
+impl PartialEq for ForegroundMatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.class_src == other.class_src
+            && self.title_src == other.title_src
+            && self.op == other.op
+    }
+}
+impl Eq for ForegroundMatch {}
+
 /// 割付の右辺に並ぶ動作。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -583,6 +638,9 @@ pub enum Action {
     Wait(i32),
     /// `&ClipboardCopy(文字列)`: クリップボードをその文字列にする。押したときだけ。
     ClipboardCopy(StrArg),
+    /// `&SetForegroundWindow(/クラス/ [, &&|||, /タイトル/])`: 条件に合う最初のトップレベルの窓を
+    /// 前面にする。押したときだけ。
+    SetForegroundWindow(ForegroundMatch),
     /// `&SetImeString(文字列)`: フォーカス窓の IME を通してその文字列を入れる。押したときだけ。
     SetImeString(StrArg),
     /// `&HelpMessage([タイトル, 本文])`: 案内の窓を出す。`None`（引数なし）なら消す。押したときだけ。
@@ -1135,6 +1193,23 @@ mod tests {
     const B: Key = Key::plain(0x30);
     const H: Key = Key::plain(0x23);
     const L_CONTROL: Key = Key::plain(0x1d);
+
+    #[test]
+    fn foreground_match_with_and_needs_class_and_title() {
+        let m = ForegroundMatch::new("Notepad", WindowOp::And, "無題").unwrap();
+        assert!(m.matches("Notepad", "無題 - メモ帳"));
+        assert!(!m.matches("Notepad", "a.txt - メモ帳"));
+        assert!(!m.matches("Edit", "無題 - メモ帳"));
+        // window 文と違い、大文字小文字を区別する
+        assert!(!m.matches("notepad", "無題 - メモ帳"));
+    }
+
+    #[test]
+    fn foreground_match_with_or_matches_every_window() {
+        // yamy の実装どおり、クラス名もタイトルも見ない
+        let m = ForegroundMatch::new("Notepad", WindowOp::Or, "無題").unwrap();
+        assert!(m.matches("Edit", "a.txt"));
+    }
     /// `def key Pause = E1-0x1d 0x45`
     const PAUSE_1: Key = Key::new(ScanPrefix::E1, 0x1d);
     const PAUSE_2: Key = Key::plain(0x45);
