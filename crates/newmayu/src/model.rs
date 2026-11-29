@@ -536,6 +536,11 @@ pub enum Action {
     /// `&Sync`: ここまでに出したキーがフォーカス窓で処理されるのを待つ。押したときだけ。
     /// コンソール窓では待たない（yamy と同じ）。
     Sync,
+    /// `&Wait(ミリ秒)`: その時間だけ止まる。押したときだけ。
+    /// 0 未満か 5000 を超えるなら止まらない（yamy と同じ）。
+    Wait(i32),
+    /// `&ClipboardCopy(文字列)`: クリップボードをその文字列にする。押したときだけ。
+    ClipboardCopy(String),
     /// `&HelpMessage([タイトル, 本文])`: 案内の窓を出す。`None`（引数なし）なら消す。押したときだけ。
     HelpMessage(Option<HelpText>),
     /// `&HelpVariable(タイトル)`: `&Variable` の値を本文にして案内の窓を出す。押したときだけ。

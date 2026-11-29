@@ -65,6 +65,8 @@ pub enum Output {
     /// `&Sync`: ここまでの出力がフォーカス窓で処理されるまで、以後の出力を待たせる。
     /// 実際に待つのは本体側（同期キーを出し、フック DLL からの通知を待つ）。
     Sync,
+    /// `&Wait`: その時間（ミリ秒）だけ、以後の出力を待たせる。実際に待つのは本体側。
+    Wait(u32),
     /// `&HelpMessage` / `&HelpVariable`: 案内の窓を出す。`None` なら消す。
     /// `hwnd` はそのときのフォーカス窓（その窓がある画面に出す）。
     Help {
@@ -99,6 +101,9 @@ pub trait Os {
 
 /// キーマップ木の探索が戻らないときの上限（yamy と同じ 64）。
 const MAX_KEYMAP_RECURSION: usize = 64;
+
+/// `&Wait` で待てる上限（ミリ秒）。yamy と同じ 5 秒。
+const WAIT_MAX_MS: u32 = 5000;
 
 /// 1 キーの処理中に持ち回る値（yamy の `Engine::Current`）。
 #[derive(Clone, Copy)]
@@ -591,6 +596,20 @@ impl Engine {
             Action::Sync => {
                 if edge == Edge::Down && !self.focus_is_console {
                     os.output(Output::Sync);
+                }
+            }
+            Action::Wait(ms) => {
+                // yamy の funcWait: 0 未満と 5000 超は待たない
+                if edge == Edge::Down
+                    && let Ok(ms) = u32::try_from(*ms)
+                    && ms <= WAIT_MAX_MS
+                {
+                    os.output(Output::Wait(ms));
+                }
+            }
+            Action::ClipboardCopy(text) => {
+                if edge == Edge::Down {
+                    os.set_clipboard_text(text);
                 }
             }
             Action::Variable { mag, inc } => {
@@ -1769,6 +1788,80 @@ mod tests {
             vec![Output::InvestigateCommand, Output::LoadSetting("a".into())]
         );
         assert_eq!(feed(&mut e, Input::up(A)), vec![]);
+    }
+
+    #[test]
+    fn wait_is_output_on_press_between_keys() {
+        let (config, mut global) = base();
+        // key A = B &Wait(100) H
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B), Action::Wait(100), Action::key(H)],
+        );
+        let mut e = engine(config, vec![global]);
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![
+                Output::Press(B),
+                Output::Release(B),
+                Output::Wait(100),
+                Output::Press(H)
+            ]
+        );
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(H)]);
+    }
+
+    #[test]
+    fn wait_out_of_range_does_not_wait() {
+        // yamy の funcWait: 0 未満と 5000 超は何もしない。0 と 5000 は待つ
+        for (ms, expected) in [
+            (-1, vec![]),
+            (0, vec![Output::Wait(0)]),
+            (5000, vec![Output::Wait(5000)]),
+            (5001, vec![]),
+        ] {
+            let (config, mut global) = base();
+            global.assign(
+                A,
+                ModSpec::none(),
+                EdgeSpec::Both,
+                LockSpec::any(),
+                vec![Action::Wait(ms)],
+            );
+            let mut e = engine(config, vec![global]);
+            assert_eq!(feed(&mut e, Input::down(A)), expected, "&Wait({ms})");
+            assert_eq!(feed(&mut e, Input::up(A)), vec![]);
+        }
+    }
+
+    #[test]
+    fn clipboard_copy_sets_the_clipboard_on_press() {
+        let (config, mut global) = base();
+        // key A = &ClipboardCopy("abc")
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::ClipboardCopy("abc".into())],
+        );
+        let mut e = engine(config, vec![global]);
+        let mut os = FakeOs {
+            clipboard: Some("前の中身".into()),
+            ..FakeOs::default()
+        };
+        e.feed(Input::down(A), &mut os);
+        assert_eq!(os.clipboard.as_deref(), Some("abc"));
+        assert_eq!(os.out, vec![]);
+
+        // 離したときは何もしない
+        os.clipboard = Some("後から入れた".into());
+        e.feed(Input::up(A), &mut os);
+        assert_eq!(os.clipboard.as_deref(), Some("後から入れた"));
+        assert_eq!(os.out, vec![]);
     }
 
     #[test]

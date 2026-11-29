@@ -138,6 +138,7 @@ pub fn send(outputs: &[Output]) {
             Output::Vk { vk, extended, up } => vec![vk_input(*vk, *extended, *up)],
             Output::Func { .. }
             | Output::Sync
+            | Output::Wait(_)
             | Output::Help { .. }
             | Output::ShellExecute(_)
             | Output::MayuDialog(_)

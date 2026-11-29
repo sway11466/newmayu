@@ -365,6 +365,8 @@ pub fn action_text(
         Action::EmacsEditKillLineFunc => "&EmacsEditKillLineFunc".to_string(),
         Action::EmacsEditKillLinePred { .. } => kill_line_pred_text("$", "$"),
         Action::Sync => "&Sync".to_string(),
+        Action::Wait(ms) => func("Wait", &[ms.to_string()]),
+        Action::ClipboardCopy(text) => func("ClipboardCopy", &[quoted(text)]),
         Action::HelpMessage(text) => {
             let (title, body) = match text {
                 Some(t) => (t.title.as_str(), t.body.as_str()),
@@ -813,6 +815,11 @@ mod tests {
         assert_eq!(
             t(&Action::Variable { mag: 10, inc: -1 }),
             "&Variable(10, -1) "
+        );
+        assert_eq!(t(&Action::Wait(100)), "&Wait(100) ");
+        assert_eq!(
+            t(&Action::ClipboardCopy("abc".into())),
+            "&ClipboardCopy(\"abc\") "
         );
         assert_eq!(
             t(&Action::HelpVariable("n".into())),

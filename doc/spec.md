@@ -94,7 +94,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&Repeat(動作列 [, 最大])` | 内部変数の回数だけ動作列を実行する。最大は既定 10 | ○ | |
 | `&Undefined` | 割付が無いことにしてベルを鳴らす | ○ | |
 | `&Ignore` | 何もしない | ○ | |
-| `&Wait(ミリ秒)` | 実行を止める（最長 5 秒）。その間キーは入力できない | × | |
+| `&Wait(ミリ秒)` | 実行を止める（最長 5 秒）。その間キーは入力できない | ○ | |
 | `&VK(仮想キー)` | 仮想キーを入力する。`E-` で拡張、`D-` `U-` で押す / 離す。LButton などでマウスボタンも | ○ | |
 
 ### 窓
@@ -125,7 +125,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&MouseMove(dx, dy)` | カーソルの相対移動 | ○ | |
 | `&MouseWheel(delta)` | ホイールを回す（120 で 1 単位） | ○ | |
 | `&MouseHook(type, parameter)` | マウスの動きをホイール（Wheel）や窓の移動（WindowMove）に変える。None で戻す | × | |
-| `&ClipboardCopy(文字列)` | 文字列をクリップボードへ | × | |
+| `&ClipboardCopy(文字列)` | 文字列をクリップボードへ | ○ | |
 | `&ClipboardUpcaseWord` / `&ClipboardDowncaseWord` | クリップボードの文字列を大文字 / 小文字に | ○ | |
 | `&SetImeStatus([on\|off\|toggle])` | IME のオン・オフ | × | |
 | `&SetImeString(文字列)` | IME 経由で文字列を入力する | × | |

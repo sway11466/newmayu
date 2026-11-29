@@ -23,6 +23,7 @@
 //!                                              #        | &Ignore | &Undefined | &VK([E-][D-|U-]名前|番号)
 //!                                              #        | &PostMessage(宛先, msg, wParam, lParam)
 //!                                              #        | &Variable(mag, inc) | &Repeat(( ACTION... ) | $keyseq名 [, 上限])
+//!                                              #        | &Wait(ミリ秒) | &ClipboardCopy("文字列")
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
 //!                                              #        | &ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)
@@ -1355,6 +1356,31 @@ impl Loader {
                             mag: a.int(0)?,
                             inc: a.int(1)?,
                         });
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("Wait") {
+                        let args = self.load_args(cur)?;
+                        let a = Args {
+                            fname: &fname,
+                            args: &args,
+                            loader: self,
+                        };
+                        a.no_more(1)?;
+                        out.push(Action::Wait(a.int(0)?));
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("ClipboardCopy") {
+                        let args = self.load_args(cur)?;
+                        let a = Args {
+                            fname: &fname,
+                            args: &args,
+                            loader: self,
+                        };
+                        a.no_more(1)?;
+                        if args.is_empty() {
+                            return self.err("`&ClipboardCopy`: 1 番目の引数（文字列）が無い");
+                        }
+                        out.push(Action::ClipboardCopy(a.string(0)?));
                         continue;
                     }
                     if fname.eq_ignore_ascii_case("Repeat") {
@@ -3649,6 +3675,51 @@ key A = &Prefix(Sub, yes)"
             load_err("key A = &Variable(1)")
                 .to_string()
                 .contains("&Variable")
+        );
+    }
+
+    // ---- &Wait ---------------------------------------------------------------
+
+    #[test]
+    fn wait_takes_milliseconds() {
+        let c = load_ok("key A = B &Wait(100) &Wait(-1)");
+        let actions = &only(global(&c), A).actions;
+        assert_eq!(actions[1], Action::Wait(100));
+        assert_eq!(actions[2], Action::Wait(-1));
+    }
+
+    #[test]
+    fn wait_needs_one_argument() {
+        assert!(load_err("key A = &Wait").to_string().contains("&Wait"));
+        assert!(
+            load_err("key A = &Wait(1, 2)")
+                .to_string()
+                .contains("&Wait")
+        );
+    }
+
+    // ---- &ClipboardCopy ------------------------------------------------------
+
+    #[test]
+    fn clipboard_copy_takes_a_string() {
+        let c = load_ok("key A = &ClipboardCopy(\"abc def\")");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::ClipboardCopy("abc def".into())]
+        );
+    }
+
+    #[test]
+    fn clipboard_copy_needs_one_argument() {
+        assert!(
+            load_err("key A = &ClipboardCopy")
+                .to_string()
+                .contains("&ClipboardCopy")
+        );
+        assert!(
+            load_err("key A = &ClipboardCopy(\"a\", \"b\")")
+                .to_string()
+                .contains("&ClipboardCopy")
         );
     }
 

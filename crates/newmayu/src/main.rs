@@ -284,6 +284,7 @@ impl Pressed {
                 }
                 Output::Func { .. }
                 | Output::Sync
+                | Output::Wait(_)
                 | Output::Help { .. }
                 | Output::ShellExecute(_)
                 | Output::MayuDialog(_)
@@ -384,6 +385,11 @@ impl Os for Exec<'_> {
             Output::Sync => {
                 self.flush();
                 wait_sync(self.sync, self.rx, self.pending);
+            }
+            Output::Wait(ms) => {
+                self.flush();
+                // yamy の funcWait と同じく、その間に来た入力は待ちが明けてから処理する
+                std::thread::sleep(Duration::from_millis(ms.into()));
             }
             Output::ShellExecute(s) => {
                 self.flush();
