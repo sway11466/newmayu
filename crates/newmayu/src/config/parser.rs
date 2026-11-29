@@ -244,6 +244,39 @@ struct Loader {
     line: usize,
     /// 読んだ文の記録。
     trace: Trace,
+    /// 割付の左辺の、書かなかった修飾の値。`key 修飾… = 修飾…` で変わる
+    /// （yamy の `m_defaultAssignModifier`）。
+    default_assign: Defaults,
+    /// 動作列のキーの、書かなかった修飾の値（yamy の `m_defaultKeySeqModifier`）。
+    default_keyseq: Defaults,
+}
+
+/// 書かなかった修飾の値。
+#[derive(Clone, Copy)]
+struct Defaults {
+    mods: ModSpec,
+    edge: EdgeSpec,
+    locks: LockSpec,
+}
+
+impl Defaults {
+    /// 最初の値: 基本修飾は離し、M0-〜M9- は dontcare、U- D- は両方、
+    /// IC- は「変換中でない」、ほかの鍵は dontcare。
+    fn initial() -> Self {
+        Defaults {
+            mods: without_mod0_to_9(ModSpec::none()),
+            edge: EdgeSpec::Both,
+            locks: LockSpec::assign_default(),
+        }
+    }
+}
+
+/// M0-〜M9- を dontcare にする。
+fn without_mod0_to_9(mut mods: ModSpec) -> ModSpec {
+    for m in BasicMod::ALL.iter().skip(4) {
+        mods = mods.dontcare(*m);
+    }
+    mods
 }
 
 /// `&WindowClingToLeft` 等の yamy の名前。
@@ -671,6 +704,8 @@ impl Loader {
             file: String::new(),
             line: 0,
             trace: Vec::new(),
+            default_assign: Defaults::initial(),
+            default_keyseq: Defaults::initial(),
         }
     }
 
@@ -884,7 +919,11 @@ impl Loader {
         };
         let saved_line = self.line;
         self.record(StmtKind::Include { path: path.clone() });
+        // 既定修飾は取り込むファイルへ引き継ぐが、その中で変えても戻ってくると元のまま
+        // （yamy は取り込むファイルを別の SettingLoader で読む）
+        let saved_defaults = (self.default_assign, self.default_keyseq);
         self.load_file(&path, depth + 1)?;
+        (self.default_assign, self.default_keyseq) = saved_defaults;
         self.line = saved_line;
         Ok(())
     }
@@ -925,7 +964,7 @@ impl Loader {
     fn load_def_subst(&mut self, cur: &mut Cur) -> Result<()> {
         let mut lhs = Vec::new();
         loop {
-            let m = self.load_modifier(cur)?;
+            let m = self.load_modifier(cur, self.default_assign)?;
             let Some(t) = cur.next() else {
                 return self.err("`=` が無い");
             };
@@ -1274,12 +1313,10 @@ impl Loader {
     fn load_key(&mut self, cur: &mut Cur) -> Result<()> {
         let mut lhs = Vec::new();
         loop {
-            let m = self.load_modifier(cur)?;
-            match cur.peek() {
-                Some(Token::Sym("=")) | Some(Token::Sym("=>")) if lhs.is_empty() => {
-                    return self.err("既定修飾の変更（`key 修飾 = ...`）は未対応");
-                }
-                _ => {}
+            let m = self.load_modifier(cur, self.default_assign)?;
+            if lhs.is_empty() && cur.peek() == Some(&Token::Sym("=")) {
+                cur.next();
+                return self.load_default_modifier(cur, m);
             }
             let Some(t) = cur.next() else {
                 return self.err("`=` が無い");
@@ -1480,7 +1517,7 @@ impl Loader {
         spans: &mut Vec<(usize, usize, String)>,
     ) -> Result<()> {
         while !cur.at_end() {
-            let mut m = self.load_modifier(cur)?;
+            let mut m = self.load_modifier(cur, self.default_keyseq)?;
             if !locks_ok {
                 if m.locks_specified {
                     return self.err("IL- IC- は出力キーには付けられない");
@@ -2095,19 +2132,44 @@ impl Loader {
         }
     }
 
-    /// 修飾の接頭辞列を読む。キー名の手前で止まる。yamy の `load_MODIFIER`。
-    fn load_modifier(&mut self, cur: &mut Cur) -> Result<Modified> {
-        // 既定: 基本修飾は離し、M0-9 は dontcare、U-/D- は無指定、
-        //       IC- は「変換中でない」、IL- は dontcare
-        let mut mods = ModSpec::none();
-        for m in BasicMod::ALL.iter().skip(4) {
-            mods = mods.dontcare(*m);
+    /// `key 修飾… = 修飾…`（既定修飾の変更）の `=` の後を読む（yamy の `load_KEY_ASSIGN`）。
+    /// `lhs` は `=` の前の修飾。左が割付の左辺の既定に、右が動作列のキーの既定になる。
+    fn load_default_modifier(&mut self, cur: &mut Cur, lhs: Modified) -> Result<()> {
+        let rhs = self.load_modifier(cur, self.default_keyseq)?;
+        if rhs.locks_specified {
+            return self.err("IL- IC- は出力キーには付けられない");
         }
+        self.expect_end(cur)?;
+        // 動作列のキーの既定では、M0-〜M9- と鍵は問わないになる（yamy の load_MODIFIER は
+        // 動作列で書けない修飾を dontcare にして返す）
+        self.default_keyseq = Defaults {
+            mods: without_mod0_to_9(rhs.mods),
+            edge: rhs.edge,
+            locks: LockSpec::any(),
+        };
+        self.default_assign = Defaults {
+            mods: lhs.mods,
+            edge: lhs.edge,
+            locks: lhs.locks,
+        };
+        Ok(())
+    }
+
+    /// 修飾の接頭辞列を読む。キー名の手前で止まる。yamy の `load_MODIFIER`。
+    /// 書かなかった修飾は `base` の値になる。
+    fn load_modifier(&mut self, cur: &mut Cur, base: Defaults) -> Result<Modified> {
+        let mut mods = base.mods;
         let mut specified = [false; BasicMod::ALL.len()];
-        let mut locks = LockSpec::assign_default();
+        let mut locks = base.locks;
         let mut locks_specified = [false; LockMod::ALL.len()];
-        let mut up: Option<Option<bool>> = None; // None=未指定, Some(None)=dontcare, Some(Some(b))
-        let mut down: Option<Option<bool>> = None;
+        // U- D-: None = 問わない。既定は押し離しの区別に落とした後の値から戻す
+        // （yamy は U- D- を揃えた後の修飾を既定として持つ）
+        let (mut up, mut down) = match base.edge {
+            EdgeSpec::Both => (None, None),
+            EdgeSpec::Down => (Some(false), Some(true)),
+            EdgeSpec::Up => (Some(true), Some(false)),
+        };
+        let (mut up_specified, mut down_specified) = (false, false);
         let mut flag = Flag::Press;
 
         while let Some(Token::Sym(s)) = cur.peek() {
@@ -2137,9 +2199,11 @@ impl Loader {
                     Flag::Dontcare => None,
                 };
                 if *s == "U-" {
-                    up = Some(v);
+                    up = v;
+                    up_specified = true;
                 } else {
-                    down = Some(v);
+                    down = v;
+                    down_specified = true;
                 }
                 flag = Flag::Press;
             } else if *s == "*" {
@@ -2178,8 +2242,12 @@ impl Loader {
             } else {
                 None
             };
-            up.get_or_insert(v);
-            down.get_or_insert(v);
+            if !up_specified {
+                up = v;
+            }
+            if !down_specified {
+                down = v;
+            }
         }
         // R- は書かなければいつも問わない（yamy の fix repeat）
         if !locks_specified[LockMod::Repeat.index()] {
@@ -2187,7 +2255,7 @@ impl Loader {
         }
 
         // U-/D- を押し・離しの区別に落とす
-        let edge = match (up.flatten(), down.flatten()) {
+        let edge = match (up, down) {
             (None, None) => EdgeSpec::Both,
             (None, Some(d)) => {
                 if d {
@@ -4939,8 +5007,96 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn changing_the_default_modifiers_is_not_supported() {
-        assert!(load_err("key C- = B").message.contains("未対応"));
+    fn default_modifiers_change_from_that_line_on() {
+        // マニュアルの例: `key *IC- =`
+        let c = load_ok("key A = B\nkey *IC- =\nkey H = B");
+        let g = global(&c);
+        assert_eq!(only(g, A).locks, LockSpec::assign_default());
+        assert_eq!(
+            only(g, H).locks,
+            LockSpec::assign_default().dontcare(LockMod::ImeComp)
+        );
+    }
+
+    #[test]
+    fn default_modifiers_can_be_changed_together() {
+        // マニュアルの例: `key L0-*IC-~C- =`
+        let c = load_ok("key L0-*IC-S- =\nkey A = B\nkey ~S-~L0-H = B");
+        let g = global(&c);
+        let locks = LockSpec::assign_default().dontcare(LockMod::ImeComp);
+        let a = only(g, A);
+        assert_eq!(a.locks, locks.with(LockMod::Lock0));
+        assert!(a.mods.is_pressed(BasicMod::Shift) && !a.mods.is_pressed(BasicMod::Control));
+        // 書いた修飾は既定より強い
+        let h = only(g, H);
+        assert_eq!(h.locks, locks.without(LockMod::Lock0));
+        assert!(!h.mods.is_pressed(BasicMod::Shift) && !h.mods.is_dontcare(BasicMod::Shift));
+    }
+
+    #[test]
+    fn default_up_and_down_are_kept_after_the_fix() {
+        // `key D- =` の後の既定は「U- は離し、D- は押し」。`U-H` は U- D- の両方が押しになり、
+        // 両方問わないに直る（yamy の fix up and down）
+        let c = load_ok("key D- =\nkey A = B\nkey U-H = B\nkey U-~D-SPACE = B");
+        let g = global(&c);
+        assert_eq!(only(g, A).edge, EdgeSpec::Down);
+        assert_eq!(only(g, H).edge, EdgeSpec::Both);
+        assert_eq!(only(g, SPACE).edge, EdgeSpec::Up);
+    }
+
+    #[test]
+    fn default_modifiers_of_output_keys_can_be_changed() {
+        // `=` の右は、動作列のキーの既定になる
+        let changed = load_ok("key = *S-\nkey A = B");
+        let written = load_ok("key A = *S-B");
+        assert_eq!(
+            only(global(&changed), A).actions,
+            only(global(&written), A).actions
+        );
+        let plain = load_ok("key A = B");
+        assert_ne!(
+            only(global(&changed), A).actions,
+            only(global(&plain), A).actions
+        );
+    }
+
+    #[test]
+    fn changing_the_defaults_makes_locks_of_output_keys_dontcare() {
+        // 既定修飾を変える文を読むと、`def subst` の右辺の既定の「変換中でない」が
+        // 問わないになる（yamy の実装）
+        let c = load_ok("def subst A = B\nkey =\ndef subst H = B");
+        let to = |key| c.substs.iter().find(|s| s.key == key).unwrap().to_locks;
+        assert_eq!(to(A), LockSpec::assign_default());
+        assert_eq!(to(H), LockSpec::any());
+    }
+
+    #[test]
+    fn a_lock_prefix_in_the_default_of_output_keys_is_an_error() {
+        assert!(load_err("key = IC-").message.contains("出力キー"));
+    }
+
+    #[test]
+    fn tokens_after_the_default_modifiers_are_an_error() {
+        assert!(load_err("key C- = B").message.contains("余分"));
+    }
+
+    #[test]
+    fn default_modifiers_go_into_an_included_file_but_do_not_come_back() {
+        let top = format!("{KEYS}\nkey *IC- =\ninclude \"inner.mayu\"\nkey SPACE = B\n");
+        let c = load_files(
+            "include-default-modifier",
+            &[
+                ("top.mayu", top.as_bytes()),
+                ("inner.mayu", b"key A = B\nkey IL- =\nkey H = B\n"),
+            ],
+            &[],
+        )
+        .unwrap();
+        let g = global(&c);
+        let locks = LockSpec::assign_default().dontcare(LockMod::ImeComp);
+        assert_eq!(only(g, A).locks, locks);
+        assert_eq!(only(g, H).locks, locks.with(LockMod::ImeLock));
+        assert_eq!(only(g, SPACE).locks, locks);
     }
 
     #[test]
