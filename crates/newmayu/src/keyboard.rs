@@ -22,10 +22,11 @@ use std::thread;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, COLOR_BTNFACE, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
-    FillRect, GetSysColorBrush, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID,
-    Rectangle, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse,
+    EndPaint, FillRect, GetSysColorBrush, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+    PS_INSIDEFRAME, PS_SOLID, Rectangle, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -37,7 +38,9 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
     SetThreadDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HMENU,
     IDC_ARROW, IsDialogMessageW, IsIconic, KillTimer, LoadCursorW, MSG, PostMessageW,
@@ -146,6 +149,10 @@ const FIELD_PAD: i32 = 6;
 const COMBO_W: i32 = 240;
 const COMBO_DROP_H: i32 = 300;
 const METHOD_W: i32 = 250;
+/// キーボードの種類を選ぶ欄の幅。
+const KBD_W: i32 = 240;
+/// キーボードの段（種類と区画）の高さ。下の間も含む。
+const KBD_ROW: i32 = BAR_H + GAP;
 const NAV_W: i32 = 150;
 const NUMPAD_W: i32 = 90;
 const BAR_GAP: i32 = 16;
@@ -160,17 +167,44 @@ const TAB_H: i32 = 26;
 const BUTTON_W: i32 = 96;
 const BUTTON_GAP: i32 = 8;
 
-/// 案内の 1 行の高さ。
-const GUIDE_H: i32 = 20;
-/// 絵の下の端から、ボタンの上の端まで（説明の段と案内の行）。
-const BELOW: i32 = GAP + DETAIL_H + GAP + GUIDE_H + GAP;
+/// 案内の 1 行の高さ（右の端に方式の欄を置くので、上の部品の段と同じ）。
+const GUIDE_H: i32 = BAR_H;
+/// 上の部品と絵の間、絵と説明の段の間。真ん中に区切りの線を引く。
+const DETAIL_GAP: i32 = 28;
+/// 絵の下の端から、ボタンの上の端まで（説明の段）。
+const BELOW: i32 = DETAIL_GAP + DETAIL_H + GAP;
+/// 絵の上の端から、その上の区切りの間の下の端まで（案内の行）。
+const ABOVE: i32 = GUIDE_H + GAP;
 
 /// 絵の左上（クライアント座標）。「ショートカット」の表も同じ所に置く。
 fn picture_origin(dpi: u32) -> (i32, i32) {
     (
         scale(MARGIN, dpi),
-        scale(MARGIN + TAB_H + GAP + BAR_H + MARGIN, dpi),
+        scale(
+            MARGIN + TAB_H + GAP + KBD_ROW + BAR_H + DETAIL_GAP + ABOVE,
+            dpi,
+        ),
     )
+}
+
+/// 区切りの線を引く。`y` は、線を真ん中に引く [`DETAIL_GAP`] の間の上の端。
+///
+/// # Safety
+/// `dc` は有効な DC。
+unsafe fn paint_rule(dc: HDC, y: i32, cw: i32, dpi: u32) {
+    let y = y + scale(DETAIL_GAP / 2, dpi);
+    let rule = RECT {
+        left: scale(MARGIN, dpi),
+        top: y,
+        right: cw - scale(MARGIN, dpi),
+        bottom: y + 1,
+    };
+    // SAFETY: 呼び出し側の約束で dc は有効。作ったブラシは消す。
+    unsafe {
+        let brush = CreateSolidBrush(BORDER_DIM);
+        FillRect(dc, &rule, HBRUSH(brush.0));
+        let _ = DeleteObject(HGDIOBJ(brush.0));
+    }
 }
 
 /// クライアント領域の大きさ。`size` は絵の大きさ（絵の長さの単位）。
@@ -178,17 +212,7 @@ pub fn client_size(size: (i32, i32), dpi: u32) -> (i32, i32) {
     let q = scale(Q, dpi);
     let (ox, oy) = picture_origin(dpi);
     let bar = scale(
-        MARGIN
-            + COMBO_W
-            + BAR_GAP
-            + METHOD_W
-            + BAR_GAP
-            + BUTTON_W
-            + BAR_GAP
-            + NAV_W
-            + BAR_GAP
-            + NUMPAD_W
-            + MARGIN,
+        MARGIN + COMBO_W + BAR_GAP + BUTTON_W + BAR_GAP + NAV_W + BAR_GAP + NUMPAD_W + MARGIN,
         dpi,
     );
     (
@@ -213,7 +237,17 @@ const BORDER_OWN: COLORREF = rgb(74, 144, 217);
 const FILL_INHERITED: COLORREF = rgb(226, 226, 226);
 const FILL_REGISTRY: COLORREF = rgb(214, 240, 214);
 const BORDER_REGISTRY: COLORREF = rgb(76, 160, 76);
+/// 押せない間の、説明の欄。
+const FILL_DIM: COLORREF = rgb(240, 240, 240);
+const BORDER_DIM: COLORREF = rgb(200, 200, 200);
 const MARK: COLORREF = rgb(217, 115, 13);
+/// 入れ替えるキー（入替先を選んでいる間）。
+const FILL_SOURCE: COLORREF = rgb(255, 224, 178);
+const BORDER_SOURCE: COLORREF = rgb(217, 115, 13);
+/// 入替先の候補。
+const BORDER_TARGET: COLORREF = rgb(20, 90, 200);
+/// 案内の行の、いまの手順。
+const STEP_NOW: COLORREF = rgb(190, 90, 0);
 
 /// マークの直径。
 const MARK_PX: i32 = 10;
@@ -289,8 +323,36 @@ pub struct Picture<'a> {
     pub picked: Option<usize>,
     /// 下の欄に出す説明。どのキーも選ばれていなければ `None`（欄は空で出す）。
     pub detail: Option<&'a Detail>,
+    /// 入替先を選んでいる（`picked` が入れ替えるキー）。
+    pub choosing: bool,
+    /// 入替を書いている。絵を薄くする。
+    pub busy: bool,
     /// 説明の下に出す案内。
-    pub guide: &'a str,
+    pub guide: &'a Guide,
+}
+
+/// 説明の下に出す案内。手順 2 つと、いまどちらか。
+pub struct Guide {
+    /// 手順の文。
+    pub steps: [String; 2],
+    /// いまの手順（0 か 1）。
+    pub now: usize,
+    /// 後ろに小さく添える文。
+    pub hint: String,
+}
+
+/// キーの目立たせ方。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emph {
+    None,
+    /// マウスが載っている・選んでいる。
+    Hot,
+    /// 入れ替えるキー（入替先を選んでいる間）。
+    Source,
+    /// 入替先の候補（入替先を選んでいる間に、マウスが載っている）。
+    Target,
+    /// 入替を書いている間。どのキーも薄くする。
+    Busy,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -314,32 +376,96 @@ pub fn paint(dc: HDC, pic: &Picture) {
         FillRect(dc, &all, GetSysColorBrush(COLOR_BTNFACE));
         SetBkMode(dc, TRANSPARENT);
         for (i, cap) in pic.scene.iter().enumerate() {
-            let emph = pic.hot == Some(i) || pic.picked == Some(i);
+            let emph = if pic.busy {
+                Emph::Busy
+            } else if pic.choosing && pic.picked == Some(i) {
+                Emph::Source
+            } else if pic.hot == Some(i) {
+                if pic.choosing {
+                    Emph::Target
+                } else {
+                    Emph::Hot
+                }
+            } else if pic.picked == Some(i) {
+                Emph::Hot
+            } else {
+                Emph::None
+            };
             paint_cap(dc, cap, pic.fonts, (ox, oy), q, dpi, emph);
         }
         let area = RECT {
             left: ox,
-            top: oy + pic.size.1 * q + scale(GAP, dpi),
+            top: oy + pic.size.1 * q + scale(DETAIL_GAP, dpi),
             right: cw - scale(MARGIN, dpi),
-            bottom: oy + pic.size.1 * q + scale(GAP + DETAIL_H, dpi),
+            bottom: oy + pic.size.1 * q + scale(DETAIL_GAP + DETAIL_H, dpi),
         };
-        paint_detail(dc, pic.detail, pic.fonts, area, dpi);
-        if !pic.guide.is_empty() {
-            let mut line = RECT {
-                top: area.bottom + scale(GAP, dpi),
-                bottom: area.bottom + scale(GAP + GUIDE_H, dpi),
-                ..area
-            };
-            let old = SelectObject(dc, HGDIOBJ(pic.fonts.ui.0));
-            SetTextColor(dc, TEXT);
-            DrawTextW(
-                dc,
-                &mut wide(pic.guide),
-                &mut line,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-            );
-            SelectObject(dc, old);
+        // 上の部品と絵の間、絵と説明の間の、区切りの線
+        paint_rule(dc, oy - scale(ABOVE + DETAIL_GAP, dpi), cw, dpi);
+        paint_rule(dc, oy + pic.size.1 * q, cw, dpi);
+        // 入替先を選んでいる間は、入れ替えるキーの物理キーとスキャンコードだけを出し、残りは薄くする
+        paint_detail(
+            dc,
+            pic.detail,
+            pic.fonts,
+            area,
+            dpi,
+            pic.choosing || pic.busy,
+        );
+        // 案内の行は、絵のすぐ上
+        let line = RECT {
+            top: oy - scale(ABOVE, dpi),
+            bottom: oy - scale(GAP, dpi),
+            // 右の端は方式の欄
+            right: area.right - scale(METHOD_W + BAR_GAP, dpi),
+            ..area
+        };
+        paint_guide(dc, pic.guide, pic.fonts, line);
+    }
+}
+
+/// 案内の行。手順を「① … → ② …」と並べ、いまの手順を太字と色で目立たせる。
+///
+/// # Safety
+/// `dc` は有効な DC。
+unsafe fn paint_guide(dc: HDC, guide: &Guide, fonts: &Fonts, line: RECT) {
+    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+    let marks = ["① ", "② "];
+    let mut parts: Vec<(String, HFONT, COLORREF)> = Vec::new();
+    for (i, step) in guide.steps.iter().enumerate() {
+        if i > 0 {
+            parts.push(("　→　".to_string(), fonts.ui, TEXT_DIM));
         }
+        let (font, color) = if i == guide.now {
+            (fonts.bold, STEP_NOW)
+        } else {
+            (fonts.ui, TEXT_DIM)
+        };
+        parts.push((format!("{}{step}", marks[i]), font, color));
+    }
+    if !guide.hint.is_empty() {
+        parts.push((format!("　{}", guide.hint), fonts.ui, TEXT_DIM));
+    }
+    // SAFETY: 呼び出し側の約束で dc は有効。選んだフォントは最後に戻す。
+    unsafe {
+        let old = SelectObject(dc, HGDIOBJ(fonts.ui.0));
+        let mut x = line.left;
+        for (text, font, color) in parts {
+            if x >= line.right {
+                break;
+            }
+            SelectObject(dc, HGDIOBJ(font.0));
+            SetTextColor(dc, color);
+            let mut size = RECT::default();
+            DrawTextW(dc, &mut wide(&text), &mut size, flags | DT_CALCRECT);
+            let mut rc = RECT {
+                left: x,
+                right: (x + size.right).min(line.right),
+                ..line
+            };
+            DrawTextW(dc, &mut wide(&text), &mut rc, flags | DT_END_ELLIPSIS);
+            x += size.right;
+        }
+        SelectObject(dc, old);
     }
 }
 
@@ -347,7 +473,14 @@ pub fn paint(dc: HDC, pic: &Picture) {
 ///
 /// # Safety
 /// `dc` は有効な DC。
-unsafe fn paint_detail(dc: HDC, detail: Option<&Detail>, fonts: &Fonts, area: RECT, dpi: u32) {
+unsafe fn paint_detail(
+    dc: HDC,
+    detail: Option<&Detail>,
+    fonts: &Fonts,
+    area: RECT,
+    dpi: u32,
+    dim: bool,
+) {
     let s = |v: i32| scale(v, dpi);
     let fixed: i32 = FIELDS
         .iter()
@@ -374,7 +507,9 @@ unsafe fn paint_detail(dc: HDC, detail: Option<&Detail>, fonts: &Fonts, area: RE
                 right: x + s(*label_w),
                 bottom,
             };
-            SetTextColor(dc, TEXT_DIM);
+            // 薄くするのは、割り当てと方式の欄
+            let dim = dim && i >= 2;
+            SetTextColor(dc, if dim { BORDER_DIM } else { TEXT_DIM });
             DrawTextW(dc, &mut wide(name), &mut label, line);
             x = label.right + s(FIELD_LABEL_GAP);
             let w = if *share == 0 {
@@ -384,6 +519,7 @@ unsafe fn paint_detail(dc: HDC, detail: Option<&Detail>, fonts: &Fonts, area: RE
             };
             // 割り当てと方式の欄は、キーの絵と同じ色分けにする
             let (fill, border, text) = match (i >= 2, tone) {
+                _ if dim => (FILL_DIM, BORDER_DIM, TEXT_DIM),
                 (true, Tone::Own) => (FILL_OWN, BORDER_OWN, TEXT),
                 (true, Tone::Inherited) => (FILL_INHERITED, BORDER, TEXT_DIM),
                 (true, Tone::Registry) => (FILL_REGISTRY, BORDER_REGISTRY, TEXT),
@@ -405,7 +541,7 @@ unsafe fn paint_detail(dc: HDC, detail: Option<&Detail>, fonts: &Fonts, area: RE
                 bottom,
             };
             // 空の文字列を DrawTextW に渡すと落ちる
-            if !values[i].is_empty() {
+            if !values[i].is_empty() && !dim {
                 SetTextColor(dc, text);
                 DrawTextW(dc, &mut wide(values[i]), &mut value, line);
             }
@@ -426,7 +562,7 @@ unsafe fn paint_cap(
     (ox, oy): (i32, i32),
     q: i32,
     dpi: u32,
-    emph: bool,
+    emph: Emph,
 ) {
     let (fill, border, text) = match cap.tone {
         Tone::Plain => (FILL_PLAIN, BORDER, TEXT),
@@ -434,7 +570,14 @@ unsafe fn paint_cap(
         Tone::Inherited => (FILL_INHERITED, BORDER, TEXT_DIM),
         Tone::Registry => (FILL_REGISTRY, BORDER_REGISTRY, TEXT),
     };
-    let border = if emph { BORDER_EMPH } else { border };
+    let (fill, border, width) = match emph {
+        Emph::None => (fill, border, 1),
+        Emph::Hot => (fill, BORDER_EMPH, 1),
+        Emph::Source => (FILL_SOURCE, BORDER_SOURCE, scale(3, dpi)),
+        Emph::Target => (fill, BORDER_TARGET, scale(3, dpi)),
+        Emph::Busy => (FILL_DIM, BORDER_DIM, 1),
+    };
+    let text = if emph == Emph::Busy { BORDER_DIM } else { text };
     let px = |r: &Rect| RECT {
         left: ox + r.x * q + 1,
         top: oy + r.y * q + 1,
@@ -444,7 +587,8 @@ unsafe fn paint_cap(
     let main = px(&cap.rect);
     // SAFETY: 呼び出し側の約束で dc は有効。作ったペンとブラシは選び直してから消す。
     unsafe {
-        let pen = CreatePen(PS_SOLID, 1, border);
+        // 太い枠は、四角の内側に描く
+        let pen = CreatePen(PS_INSIDEFRAME, width, border);
         let brush = CreateSolidBrush(fill);
         let old_pen = SelectObject(dc, HGDIOBJ(pen.0));
         let old_brush = SelectObject(dc, HGDIOBJ(brush.0));
@@ -498,7 +642,14 @@ unsafe fn paint_cap(
             Shown::Key(_) | Shown::Marked(_) => {
                 // 左上に元の刻印を小さく、その下に割り当て
                 let old = SelectObject(dc, HGDIOBJ(fonts.small.0));
-                SetTextColor(dc, TEXT_DIM);
+                SetTextColor(
+                    dc,
+                    if emph == Emph::Busy {
+                        BORDER_DIM
+                    } else {
+                        TEXT_DIM
+                    },
+                );
                 let mut top = inner;
                 DrawTextW(
                     dc,
@@ -548,6 +699,7 @@ const ID_COMBO: usize = 101;
 const ID_NAV: usize = 102;
 const ID_NUMPAD: usize = 103;
 const ID_METHOD: usize = 104;
+const ID_KBD: usize = 105;
 /// 新しく足す入替の方式。コンボボックスの並びと同じ。
 const METHODS: [(PCWSTR, SwapMethod); 3] = [
     (w!("def subst で入れ替える"), SwapMethod::Subst),
@@ -562,6 +714,8 @@ const ID_TAB: usize = 110;
 const TAB_NAMES: [PCWSTR; 2] = [w!("キー入替"), w!("ショートカット")];
 /// 入替先を選んでいる間の、長押しを見るタイマー。
 const TIMER_ID: usize = 1;
+/// 入替を書いた後、読み直した設定が届かないときに絵を戻すタイマー。
+const TIMER_BUSY: usize = 2;
 /// 表のページの部品。
 const ID_LIST: usize = 201;
 const ID_ADD: usize = 202;
@@ -605,6 +759,8 @@ struct View {
     combo: HWND,
     /// 新しく足す入替の方式を選ぶ欄。全体（Global）の「キー入替」でだけ出す。
     method: HWND,
+    /// キーボードの種類を選ぶ欄（いまは日本語 109 だけ）。
+    kbd: HWND,
     /// レジストリの Scancode Map の入替。絵を作り直すたびに読む。
     registry: Vec<Entry>,
     chk_nav: HWND,
@@ -624,6 +780,9 @@ struct View {
     tab: usize,
     /// 入替先を選んでいる間の、押したキーの記録。入れ替えるキーは `picked`。
     pending: Option<Recorder>,
+    /// 入替を書いている・読み直した設定を待っている。その間は絵を薄くして、押せなくする
+    /// （書く前の絵が一度出ないように）。
+    busy: bool,
     /// 表のページの表と、下のボタン。
     list: HWND,
     buttons: [HWND; 4],
@@ -678,7 +837,7 @@ impl View {
 
     /// 絵をクリックした。
     fn click(&mut self, p: POINT) -> Act {
-        if self.tab != 0 {
+        if self.tab != 0 || self.busy {
             return Act::Nothing;
         }
         let hit = self.hit(p);
@@ -728,13 +887,34 @@ impl View {
     }
 
     /// 説明の下に出す案内。
-    fn guide(&self) -> String {
+    fn guide(&self) -> Guide {
+        if self.busy {
+            return Guide {
+                steps: [
+                    "入れ替えるキーをクリック".to_string(),
+                    "入替先のキーを選ぶ".to_string(),
+                ],
+                now: usize::MAX,
+                hint: "書き込んでいる…".to_string(),
+            };
+        }
         match (&self.pending, self.picked.and_then(|i| self.scene.get(i))) {
-            (Some(_), Some(cap)) => format!(
-                "「{}」の入替先: 絵のキーをクリックするか、キーを押す。同じキーなら入替を消す。やめるには、絵の外をクリックするか Esc を長押しする。",
-                cap.legend
-            ),
-            _ => "絵のキーをクリックすると、そのキーの入替先を決められる。".to_string(),
+            (Some(_), Some(cap)) => Guide {
+                steps: [
+                    format!("入れ替えるキー: 「{}」", cap.legend),
+                    "入替先のキーをクリックするか、押す".to_string(),
+                ],
+                now: 1,
+                hint: "（同じキーで消す。Esc の長押しでやめる）".to_string(),
+            },
+            _ => Guide {
+                steps: [
+                    "入れ替えるキーをクリック".to_string(),
+                    "入替先のキーを選ぶ".to_string(),
+                ],
+                now: 0,
+                hint: String::new(),
+            },
         }
     }
 
@@ -753,7 +933,7 @@ impl View {
 
     /// クライアント座標の点の下にあるキー。
     fn hit(&self, p: POINT) -> Option<usize> {
-        if self.tab != 0 {
+        if self.tab != 0 || self.busy {
             return None;
         }
         let q = scale(Q, self.dpi);
@@ -766,7 +946,13 @@ impl View {
     }
 
     fn detail(&self) -> Option<Detail> {
-        let cap = self.hot.or(self.picked).and_then(|i| self.scene.get(i))?;
+        // 入替先を選んでいる間は、入れ替えるキーに固定する
+        let shown = if self.pending.is_some() {
+            self.picked
+        } else {
+            self.hot.or(self.picked)
+        };
+        let cap = shown.and_then(|i| self.scene.get(i))?;
         let mut detail = keyview::detail(&self.config, cap);
         if cap.tone == Tone::Registry {
             detail.method =
@@ -791,7 +977,31 @@ fn send(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe { SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))) }.0
 }
 
+/// 描き直す。入替先を選んでいる間は、絵のほかの部品を押せなくする（灰色になる）。
 fn invalidate(hwnd: HWND) {
+    if let Some((parts, choosing)) = with_view(|v| {
+        (
+            [
+                v.tabs,
+                v.combo,
+                v.method,
+                v.kbd,
+                v.buttons[APP_BUTTON],
+                v.chk_nav,
+                v.chk_numpad,
+            ],
+            v.pending.is_some() || v.busy,
+        )
+    }) {
+        for part in parts {
+            // SAFETY: このスレッドで作った部品。
+            unsafe {
+                if IsWindowEnabled(part).as_bool() == choosing {
+                    let _ = EnableWindow(part, !choosing);
+                }
+            }
+        }
+    }
     // SAFETY: このスレッドの窓。
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
@@ -825,7 +1035,7 @@ fn place(hwnd: HWND) {
         (
             v.dpi,
             v.fonts.ui,
-            [v.combo, v.chk_nav, v.chk_numpad],
+            [v.combo, v.chk_nav, v.chk_numpad, v.kbd],
             v.layout.size(v.show),
             v.tabs,
             v.list,
@@ -837,7 +1047,7 @@ fn place(hwnd: HWND) {
     }) else {
         return;
     };
-    let [combo, chk_nav, chk_numpad] = parts;
+    let [combo, chk_nav, chk_numpad, kbd] = parts;
     let s = |v: i32| scale(v, dpi);
     // 位置と大きさはピクセル
     let put = |part: HWND, x: i32, y: i32, w: i32, h: i32, visible: bool| {
@@ -849,27 +1059,46 @@ fn place(hwnd: HWND) {
         }
     };
     put(tabs, 0, s(MARGIN), client_size(size, dpi).0, s(TAB_H), true);
-    let bar = MARGIN + TAB_H + GAP;
+    // 「キー入替」は、タブのすぐ下にキーボードの段（種類と区画）、その下に対象の段。
+    // 「ショートカット」にキーボードの段は無く、対象の段がタブのすぐ下に来る
+    let top = MARGIN + TAB_H + GAP;
+    let swap = tab == 0;
     let mut x = MARGIN;
-    for (part, w, y, h, visible) in [
-        (combo, COMBO_W, bar, COMBO_DROP_H, true),
-        (method, METHOD_W, bar, COMBO_DROP_H, tab == 0 && global),
-        // 「アプリを追加」は、キーマップを選ぶ欄の横に置く
-        (buttons[APP_BUTTON], BUTTON_W, bar, BAR_H, true),
-        (chk_nav, NAV_W, bar, BAR_H, tab == 0),
-        (chk_numpad, NUMPAD_W, bar, BAR_H, tab == 0),
+    for (part, w, h) in [
+        (kbd, KBD_W, COMBO_DROP_H),
+        (chk_nav, NAV_W, BAR_H),
+        (chk_numpad, NUMPAD_W, BAR_H),
     ] {
-        put(part, s(x), s(y), s(w), s(h), visible);
-        if visible {
-            x += w + BAR_GAP;
-        }
+        put(part, s(x), s(top), s(w), s(h), swap);
+        x += w + BAR_GAP;
+    }
+    let target = if swap { top + KBD_ROW } else { top };
+    let mut x = MARGIN;
+    for (part, w, h) in [
+        (combo, COMBO_W, COMBO_DROP_H),
+        // 「アプリを追加」は、キーマップを選ぶ欄の横に置く
+        (buttons[APP_BUTTON], BUTTON_W, BAR_H),
+    ] {
+        put(part, s(x), s(target), s(w), s(h), true);
+        x += w + BAR_GAP;
     }
     let (cw, ch) = client_size(size, dpi);
+    // 方式の欄は、案内の行の右の端に置く
+    put(
+        method,
+        cw - s(MARGIN + METHOD_W),
+        picture_origin(dpi).1 - s(ABOVE),
+        s(METHOD_W),
+        s(COMBO_DROP_H),
+        tab == 0 && global,
+    );
     // 「ショートカット」の表は、絵と説明の所に置く。「キー入替」に表は無い
     let (ox, oy) = picture_origin(dpi);
     let list_w = cw - 2 * s(MARGIN);
     let below = oy + size.1 * s(Q) + s(BELOW);
-    put(list, ox, oy, list_w, below - s(GAP) - oy, tab != 0);
+    // 表は、対象の段の下の区切りのすぐ下から置く
+    let list_y = s(top + BAR_H + DETAIL_GAP);
+    put(list, ox, list_y, list_w, below - s(GAP) - list_y, tab != 0);
     keyedit::size_columns(list, list_w);
     // 「キー入替」では、追加・編集・削除は絵のクリックでするのでボタンを出さない
     let mut x = ox;
@@ -929,6 +1158,7 @@ fn refresh(hwnd: HWND) {
             .and_then(|n| names.iter().position(|x| *x == n))
             .unwrap_or(0);
         v.rebuild();
+        v.busy = false;
         (v.combo, names, v.selected)
     }) else {
         return;
@@ -984,6 +1214,17 @@ fn table_command(hwnd: HWND, id: usize) {
     }
 }
 
+/// 書いている間の薄い絵をやめて、絵を作り直す。
+fn end_busy(hwnd: HWND) {
+    // SAFETY: このスレッドの窓。
+    let _ = unsafe { KillTimer(Some(hwnd), TIMER_BUSY) };
+    with_view(|v| {
+        v.busy = false;
+        v.rebuild();
+    });
+    invalidate(hwnd);
+}
+
 /// クリックやキーの結果を実行する。[`with_view`] の外で呼ぶ（ダイアログを出すので）。
 fn perform(hwnd: HWND, act: Act) {
     match act {
@@ -1006,16 +1247,26 @@ fn perform(hwnd: HWND, act: Act) {
     {
         let sel = send(method, CB_GETCURSEL, 0, 0).max(0) as usize;
         let method = METHODS.get(sel).map_or(SwapMethod::Subst, |m| m.1);
-        Ctx {
+        // 書いている間は絵を薄くする。書く前の絵が出ないよう、先に描いておく
+        with_view(|v| v.busy = true);
+        invalidate(hwnd);
+        // SAFETY: このスレッドの窓。
+        let _ = unsafe { UpdateWindow(hwnd) };
+        let reloading = Ctx {
             owner: hwnd,
             source: &source,
             scope: &scope,
             tab: Tab::Swap,
         }
         .swap(from, to, method);
-        // レジストリの入替は再読込が起きないので、ここで絵を作り直す
-        with_view(|v| v.rebuild());
-        invalidate(hwnd);
+        if reloading {
+            // 読み直した設定が届いたら（`refresh`）絵を作り直す。届かないときのために時間でも戻す
+            // SAFETY: このスレッドの窓。
+            unsafe { SetTimer(Some(hwnd), TIMER_BUSY, 5000, None) };
+        } else {
+            // レジストリの入替・何も書かなかったときは再読込が起きないので、ここで絵を作り直す
+            end_busy(hwnd);
+        }
     }
 }
 
@@ -1074,6 +1325,20 @@ fn ui_thread() -> Result<(), String> {
         CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | tab,
         ID_COMBO,
     )?;
+    let kbd = child(
+        hwnd,
+        w!("COMBOBOX"),
+        w!(""),
+        CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | tab,
+        ID_KBD,
+    )?;
+    send(
+        kbd,
+        CB_ADDSTRING,
+        0,
+        w!("日本語 109 キーボード").as_ptr() as isize,
+    );
+    send(kbd, CB_SETCURSEL, 0, 0);
     let method = child(
         hwnd,
         w!("COMBOBOX"),
@@ -1122,6 +1387,7 @@ fn ui_thread() -> Result<(), String> {
         fonts: Fonts::new(dpi),
         combo,
         method,
+        kbd,
         registry: Vec::new(),
         chk_nav,
         chk_numpad,
@@ -1136,6 +1402,7 @@ fn ui_thread() -> Result<(), String> {
         tabs,
         tab: 0,
         pending: None,
+        busy: false,
         list,
         buttons,
         rows: Vec::new(),
@@ -1208,6 +1475,8 @@ fn on_paint(hwnd: HWND) {
                     bottom: ch,
                 };
                 FillRect(dc, &all, GetSysColorBrush(COLOR_BTNFACE));
+                let y = scale(MARGIN + TAB_H + GAP + BAR_H, v.dpi);
+                paint_rule(dc, y, cw, v.dpi);
                 return;
             }
             let detail = v.detail();
@@ -1220,6 +1489,8 @@ fn on_paint(hwnd: HWND) {
                 hot: v.hot,
                 picked: v.picked,
                 detail: detail.as_ref(),
+                choosing: v.pending.is_some(),
+                busy: v.busy,
                 guide: &guide,
             };
             let mem = CreateCompatibleDC(Some(dc));
@@ -1344,6 +1615,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             .flatten()
             .unwrap_or(Act::Nothing);
             perform(hwnd, act);
+            return LRESULT(0);
+        }
+        WM_TIMER if wp.0 == TIMER_BUSY => {
+            end_busy(hwnd);
             return LRESULT(0);
         }
         WM_TIMER => {

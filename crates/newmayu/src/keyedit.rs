@@ -493,9 +493,11 @@ impl Ctx<'_> {
     /// 既に入替があれば、それが書かれている方式のまま変える（レジストリ、`def subst`、キーマップの中の順に探す）。
     /// 無ければ `method` の方式で足す（レジストリと `def subst` は全体だけ。アプリならキーマップの中）。
     /// `.mayu` に書く入替先は、`def subst` を当てた後のキー（押して出るキー）。レジストリはキーそのまま。
-    pub fn swap(&self, from: Key, to: Key, method: SwapMethod) {
+    ///
+    /// `.mayu` を書いて本体に再読込を頼んだら真を返す（読み直した設定が、この後で届く）。
+    pub fn swap(&self, from: Key, to: Key, method: SwapMethod) -> bool {
         let Some((fresh, id)) = self.fresh() else {
-            return;
+            return false;
         };
         let config = &fresh.config;
         let global = id == KeymapId(0);
@@ -508,16 +510,16 @@ impl Ctx<'_> {
                     self.owner,
                     "このキーはレジストリで入れ替わっている。全体（Global）を選んで変える。",
                 );
-                return;
+                return false;
             }
             if from == to {
                 if !in_registry {
-                    return;
+                    return false;
                 }
                 scanmap::remove(&mut registry, from);
             } else if !scanmap::writable(from) || !scanmap::writable(to) {
                 warn(self.owner, "このキーはレジストリでは入れ替えられない。");
-                return;
+                return false;
             } else {
                 scanmap::set(&mut registry, from, Some(to));
             }
@@ -528,14 +530,14 @@ impl Ctx<'_> {
                 ),
                 Err(e) => warn(self.owner, &e),
             }
-            return;
+            return false;
         }
         if from == to {
             // 消せる入替が無ければ、選ぶのをやめただけ
             if let Some(row) = row.filter(|r| r.own && r.editable) {
-                self.finish(keytable::remove(fresh.doc(), &row));
+                return self.finish(keytable::remove(fresh.doc(), &row));
             }
-            return;
+            return false;
         }
         let rhs = config.key_name(looked(config, to));
         let result = match row {
@@ -544,7 +546,7 @@ impl Ctx<'_> {
                     self.owner,
                     "このキーの割り当ては、画面では変えられない。`.mayu` を直接編集する。",
                 );
-                return;
+                return false;
             }
             Some(row) => keytable::update(fresh.doc(), id, Tab::Swap, &row, &rhs, &row.comment),
             None => {
@@ -556,7 +558,7 @@ impl Ctx<'_> {
                 keytable::add(fresh.doc(), id, Tab::Swap, &lhs, &rhs, "", method, false)
             }
         };
-        self.finish(result);
+        self.finish(result)
     }
 
     /// 「追加」。
