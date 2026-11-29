@@ -386,6 +386,7 @@ pub fn action_text(
         ),
         Action::Wait(ms) => func("Wait", &[ms.to_string()]),
         Action::ClipboardCopy(text) => func("ClipboardCopy", &[quoted(text)]),
+        Action::SetImeString(text) => func("SetImeString", &[quoted(text)]),
         Action::HelpMessage(text) => {
             let (title, body) = match text {
                 Some(t) => (t.title.as_str(), t.body.as_str()),
@@ -855,6 +856,10 @@ mod tests {
         assert_eq!(
             t(&Action::ClipboardCopy("abc".into())),
             "&ClipboardCopy(\"abc\") "
+        );
+        assert_eq!(
+            t(&Action::SetImeString("abc".into())),
+            "&SetImeString(\"abc\") "
         );
         assert_eq!(
             t(&Action::HelpVariable("n".into())),

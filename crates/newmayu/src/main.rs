@@ -287,6 +287,7 @@ impl Pressed {
                 | Output::Wait(_)
                 | Output::Help { .. }
                 | Output::ShellExecute(_)
+                | Output::SetImeString { .. }
                 | Output::MayuDialog(_)
                 | Output::LogClear
                 | Output::InvestigateCommand
@@ -394,6 +395,10 @@ impl Os for Exec<'_> {
             Output::ShellExecute(s) => {
                 self.flush();
                 window::shell_execute(s);
+            }
+            Output::SetImeString { hwnd, text } => {
+                self.flush();
+                self.window_ops.set_ime_string(hwnd, &text);
             }
             Output::MayuDialog(show) => {
                 self.flush();

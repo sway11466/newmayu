@@ -128,7 +128,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&ClipboardCopy(文字列)` | 文字列をクリップボードへ | ○ | |
 | `&ClipboardUpcaseWord` / `&ClipboardDowncaseWord` | クリップボードの文字列を大文字 / 小文字に | ○ | |
 | `&SetImeStatus([on\|off\|toggle])` | IME のオン・オフ | ○ | |
-| `&SetImeString(文字列)` | IME 経由で文字列を入力する | × | |
+| `&SetImeString(文字列)` | IME 経由で文字列を入力する | ○ | yamy は 2 文字以上でフォーカス窓のプロセスのメモリを壊す。newmayu は壊さない（yamy と異なる）。フォーカス窓が文字列を読みに来ないとき、yamy は待ち続ける。newmayu は 1 秒で諦める（yamy と異なる） |
 | `&EmacsEditKillLineFunc` / `&EmacsEditKillLinePred(動作列1, 動作列2)` | emacs の kill-line を Edit / IE の中で実現する一組（マニュアルに手順の説明がある） | ○ | |
 | `&Recenter` | Edit / RichEdit でキャレット行を縦の中央に | ○ | |
 

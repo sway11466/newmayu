@@ -106,6 +106,7 @@
 - &CancelPrefix：`key X = &Prefix(Sub) &CancelPrefix` のような割り当てで X を押した後、次のキーが Sub ではなく元のキーマップで引かれる。
 - &SetImeStatus：`key A = &SetImeStatus(on)` / `(off)` / 引数なしのような割り当てで、メモ帳などで A を押すと IME がオン・オフ・今と逆になる。
 - &Toggle と L0-〜L9-：`key F1 = &Toggle(Lock0)` と `key L0-A = B` のような割り当てで、F1 を押して離すと A で B が出るようになり、もう一度 F1 で元に戻る。ロック中に「再読込」しても、ロックは続く。
+- &SetImeString：`key A = &SetImeString("日本語")` のような割り当てで、メモ帳などで A を押すと「日本語」が入る。IME がオフのときに押しても入り、IME はオフのまま。管理者権限で動く窓では何も起きず、1 秒ほどでキーが効くように戻る。
 
 ## parking lot
 

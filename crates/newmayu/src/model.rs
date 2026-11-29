@@ -583,6 +583,8 @@ pub enum Action {
     Wait(i32),
     /// `&ClipboardCopy(文字列)`: クリップボードをその文字列にする。押したときだけ。
     ClipboardCopy(String),
+    /// `&SetImeString(文字列)`: フォーカス窓の IME を通してその文字列を入れる。押したときだけ。
+    SetImeString(String),
     /// `&HelpMessage([タイトル, 本文])`: 案内の窓を出す。`None`（引数なし）なら消す。押したときだけ。
     HelpMessage(Option<HelpText>),
     /// `&HelpVariable(タイトル)`: `&Variable` の値を本文にして案内の窓を出す。押したときだけ。

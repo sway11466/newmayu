@@ -32,6 +32,12 @@ pub const COMMAND_RECENTER: usize = 1;
 pub const COMMAND_NOTIFY_NAME: usize = 2;
 /// 命令: `&SetImeStatus`。`lParam` が 1 ならオン、0 ならオフ、負なら今と逆（yamy と同じ）。
 pub const COMMAND_SET_IME_STATUS: usize = 3;
+/// 命令: `&SetImeString`。`lParam` が文字列のバイト数（UTF-16）。文字列そのものは
+/// [`IME_STRING_PIPE_NAME`] の名前付きパイプから読む（yamy と同じ）。
+pub const COMMAND_SET_IME_STRING: usize = 4;
+
+/// `&SetImeString` の文字列を渡す名前付きパイプの名前。本体が作って書き、DLL が開いて読む。
+pub const IME_STRING_PIPE_NAME: &str = r"\\.\pipe\newmayu-ime-string";
 
 /// 同期キーと `&InvestigateCommand` の状態を DLL に知らせる共有メモリの名前。本体が作り、DLL が読む。
 pub const SYNC_SHARE_NAME: &str = r"Local\newmayu-sync";

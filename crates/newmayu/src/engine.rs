@@ -75,6 +75,11 @@ pub enum Output {
     },
     /// `&ShellExecute`: プログラムやファイルを開く。
     ShellExecute(ShellExecute),
+    /// `&SetImeString`: フォーカス窓（`hwnd`）の IME を通して文字列を入れる。
+    SetImeString {
+        hwnd: u64,
+        text: String,
+    },
     /// `&MayuDialog(Log, 出し方)`: ログダイアログを出す・隠す。
     MayuDialog(ShowCommand),
     /// `&LogClear`: ログを消す。
@@ -758,6 +763,15 @@ impl Engine {
             Action::HelpMessage(text) => {
                 if edge == Edge::Down {
                     os.output(Output::Help {
+                        hwnd: self.focus_hwnd,
+                        text: text.clone(),
+                    });
+                }
+            }
+            Action::SetImeString(text) => {
+                // yamy の funcSetImeString: 押したときだけ。フォーカス窓が無ければ何もしない
+                if edge == Edge::Down && self.focus_hwnd != 0 {
+                    os.output(Output::SetImeString {
                         hwnd: self.focus_hwnd,
                         text: text.clone(),
                     });
@@ -2115,6 +2129,34 @@ mod tests {
             assert_eq!(feed(&mut e, Input::down(A)), expected, "&Wait({ms})");
             assert_eq!(feed(&mut e, Input::up(A)), vec![]);
         }
+    }
+
+    #[test]
+    fn set_ime_string_is_output_on_press_with_focus_window() {
+        let (config, mut global) = base();
+        // key A = &SetImeString("abc")
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::SetImeString("abc".into())],
+        );
+        let mut e = engine(config, vec![global]);
+        // フォーカス窓が無いうちは何もしない
+        assert_eq!(feed(&mut e, Input::down(A)), vec![]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![]);
+
+        e.set_focus(0x1234, "x.exe:A", "");
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::SetImeString {
+                hwnd: 0x1234,
+                text: "abc".into()
+            }]
+        );
+        // 離したときは何もしない
+        assert_eq!(feed(&mut e, Input::up(A)), vec![]);
     }
 
     #[test]

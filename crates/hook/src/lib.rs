@@ -8,11 +8,12 @@
 //! （`exe名:クラス:…:クラス`）とタイトルの列を載せる（yamy の `getClassNameTitleName`）。
 //! 変換中は `WM_IME_STARTCOMPOSITION` / `WM_IME_ENDCOMPOSITION` で取る（yamy と同じ）ほか、TSF だけで
 //! IME を使うアプリのために、`WH_GETMESSAGE` のたびにそのスレッドの TSF に変換があるかを見る（yamy に無い）。
-//! 本体からの命令（`&Recenter`・`&WindowIdentify`・`&SetImeStatus`）は登録メッセージで届き、`WH_GETMESSAGE` で受ける。
+//! 本体からの命令（`&Recenter`・`&WindowIdentify`・`&SetImeStatus`・`&SetImeString`）は登録メッセージで届き、`WH_GETMESSAGE` で受ける。
 //! `&InvestigateCommand` の間（共有メモリで知る）は、窓に届いた `WM_COMMAND` / `WM_SYSCOMMAND` を知らせる。
 //!
 //! 他プロセスの中で動くので、やることを最小にする:
 //! - 状態は atomic の static だけ。ヒープも std のスレッドローカルも使わない
+//!   （`&SetImeString` の文字列だけは、プロセスのヒープから直に借りてすぐ返す）
 //! - panic は FFI の境界を越えさせない（境界の関数は値を返すだけ）
 //! - メールスロットは最初に書くときに開き、失敗したら次の機会にまた開く
 
@@ -21,27 +22,31 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Orderin
 
 use newmayu_ipc::{
     CAPS_LOCK, COMMAND_MESSAGE_NAME, COMMAND_NOTIFY_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS,
-    Header, IME_COMPOSING, IME_OPEN, KANA_LOCK, Kind, MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK,
-    SCROLL_LOCK, SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share,
-    write_command, write_focus, write_lock,
+    COMMAND_SET_IME_STRING, Header, IME_COMPOSING, IME_OPEN, IME_STRING_PIPE_NAME, KANA_LOCK, Kind,
+    MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK, SYNC_SHARE_NAME, SYNC_SHARE_SIZE,
+    read_notify_command, read_sync_share, write_command, write_focus, write_lock,
 };
 use windows::Win32::Foundation::{
-    GENERIC_WRITE, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINTL, RECT,
-    WPARAM,
+    CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
+    LPARAM, LRESULT, POINTL, RECT, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING, WriteFile,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING, ReadFile, WriteFile,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Memory::{FILE_MAP_READ, MapViewOfFile, OpenFileMappingW};
+use windows::Win32::System::Memory::{
+    FILE_MAP_READ, GetProcessHeap, HEAP_FLAGS, HeapAlloc, HeapFree, MapViewOfFile, OpenFileMappingW,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::RichEdit::EM_EXLINEFROMCHAR;
 use windows::Win32::UI::Controls::{EM_CHARFROMPOS, EM_LINEFROMCHAR, EM_LINESCROLL};
 use windows::Win32::UI::Input::Ime::{
-    IMN_SETOPENSTATUS, ImmGetContext, ImmGetOpenStatus, ImmReleaseContext, ImmSetOpenStatus,
+    CPS_COMPLETE, IMN_SETOPENSTATUS, ImmGetContext, ImmGetDescriptionW, ImmGetOpenStatus,
+    ImmNotifyIME, ImmReleaseContext, ImmSetCompositionStringW, ImmSetOpenStatus, NI_COMPOSITIONSTR,
+    SCS_SETSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VK_CAPITAL, VK_KANA, VK_NUMLOCK, VK_SCROLL,
+    GetFocus, GetKeyState, GetKeyboardLayout, VK_CAPITAL, VK_KANA, VK_NUMLOCK, VK_SCROLL,
 };
 use windows::Win32::UI::TextServices::{ITfContextComposition, ITfThreadMgr};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -142,6 +147,7 @@ unsafe extern "system" fn get_message_proc(code: i32, wparam: WPARAM, lparam: LP
                 COMMAND_RECENTER => recenter(msg.hwnd),
                 COMMAND_NOTIFY_NAME => notify_name(msg.hwnd, Kind::Name, 13),
                 COMMAND_SET_IME_STATUS => set_ime_status(msg.hwnd, msg.lParam.0),
+                COMMAND_SET_IME_STRING => set_ime_string(msg.hwnd, msg.lParam.0),
                 _ => {}
             }
         }
@@ -494,6 +500,109 @@ fn set_ime_status(hwnd: HWND, status: isize) {
     let _ = unsafe { ImmReleaseContext(hwnd, himc) };
 }
 
+/// `&SetImeString`: 本体のパイプから文字列を読み、IME の変換中の文字列として入れて確定する
+/// （yamy の hook.cpp の funcSetImeString）。`size` は文字列のバイト数（UTF-16）。
+fn set_ime_string(hwnd: HWND, size: isize) {
+    let size = usize::try_from(size).unwrap_or(0);
+    // SAFETY: プロセスの既定のヒープ。得た領域はこの関数の中で必ず返す。
+    let Ok(heap) = (unsafe { GetProcessHeap() }) else {
+        return;
+    };
+    // SAFETY: 同上。大きさ 0 を避ける。
+    let p = unsafe { HeapAlloc(heap, HEAP_FLAGS(0), size.max(2)) } as *mut u8;
+    if p.is_null() {
+        return;
+    }
+    // SAFETY: 直前に得た size バイト以上の領域で、ほかに触る者は居ない。
+    let buf = unsafe { std::slice::from_raw_parts_mut(p, size) };
+    if let Some(len) = read_ime_string(buf) {
+        compose_and_complete(hwnd, p, len);
+    }
+    // SAFETY: この関数で得た領域。buf はもう使わない。
+    let _ = unsafe { HeapFree(heap, HEAP_FLAGS(0), Some(p as *const c_void)) };
+}
+
+/// 本体のパイプを開いて 1 回読む。読めたバイト数を返す。開けない・読めないなら `None`。
+fn read_ime_string(buf: &mut [u8]) -> Option<u32> {
+    let mut name: [u16; 64] = [0; 64];
+    for (i, u) in IME_STRING_PIPE_NAME.encode_utf16().enumerate() {
+        name[i] = u;
+    }
+    // SAFETY: name は NUL 終端の UTF-16。
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            GENERIC_READ.0,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+    let h = match h {
+        Ok(h) if h != INVALID_HANDLE_VALUE => h,
+        _ => return None,
+    };
+    let mut len = 0u32;
+    // SAFETY: h は直前に開いた有効なハンドル。buf と len はこの呼び出しの間生きている。
+    let read = unsafe { ReadFile(h, Some(buf), Some(&mut len), None) };
+    // SAFETY: 同上。
+    let _ = unsafe { CloseHandle(h) };
+    read.ok().map(|()| len)
+}
+
+/// `text`（`len` バイトの UTF-16）を変換中の文字列にして確定する。IME がオフだったらオフに戻す。
+fn compose_and_complete(hwnd: HWND, text: *const u8, len: u32) {
+    // yamy と同じく、IME の説明文が "SKKIME" より後ろに並ぶときだけ長さを文字数で渡す
+    let mut desc = [0u16; 256];
+    // SAFETY: desc は 256 文字分の書き込み先。
+    let desc_len = unsafe { ImmGetDescriptionW(GetKeyboardLayout(0), Some(&mut desc)) } as usize;
+    let denom = if sorts_after_skkime(&desc[..desc_len.min(desc.len())]) {
+        2
+    } else {
+        1
+    };
+
+    // SAFETY: hwnd はメッセージの宛先。コンテキストは必ず返す。
+    let himc = unsafe { ImmGetContext(hwnd) };
+    if himc.0.is_null() {
+        return;
+    }
+    // SAFETY: 直前に得た有効なコンテキスト。text は len バイト以上の領域を指す。
+    unsafe {
+        let open = ImmGetOpenStatus(himc).as_bool();
+        let _ = ImmSetCompositionStringW(
+            himc,
+            SCS_SETSTR,
+            Some(text as *const c_void),
+            len / denom,
+            None,
+            0,
+        );
+        let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+        if !open {
+            let _ = ImmSetOpenStatus(himc, false);
+        }
+        let _ = ImmReleaseContext(hwnd, himc);
+    }
+}
+
+/// yamy の `_tcsncmp(ImeDesc, _T("SKKIME"), ImeDescLen) > 0`。`desc` の長さまでを比べる。
+fn sorts_after_skkime(desc: &[u16]) -> bool {
+    const SKKIME: &[u8] = b"SKKIME";
+    for (i, &a) in desc.iter().enumerate() {
+        let b = SKKIME.get(i).copied().unwrap_or(0) as u16;
+        if a != b {
+            return a > b;
+        }
+        if a == 0 {
+            break;
+        }
+    }
+    false
+}
+
 /// IME がオンかを問い直し、変わっていれば（`force` なら必ず）通知する。
 fn refresh_open_status(hwnd: HWND, cause: u32, force: bool) {
     // SAFETY: hwnd はメッセージの宛先。コンテキストは必ず返す。
@@ -734,6 +843,17 @@ mod tests {
         // 残り 2 バイトに 3 バイトの文字は入らない
         let n = append_utf16(&mut dst, MAX_NAME - 2, &utf16("あ"), false);
         assert_eq!(n, MAX_NAME - 2);
+    }
+
+    #[test]
+    fn sorts_after_skkime_compares_like_tcsncmp() {
+        // 説明文が空（長さ 0）なら比べるものが無い
+        assert!(!sorts_after_skkime(&[]));
+        assert!(!sorts_after_skkime(&utf16("SKKIME")));
+        assert!(!sorts_after_skkime(&utf16("SKK")));
+        assert!(!sorts_after_skkime(&utf16("Microsoft IME")));
+        assert!(sorts_after_skkime(&utf16("SKKIME 1.5")));
+        assert!(sorts_after_skkime(&utf16("日本語")));
     }
 
     #[test]

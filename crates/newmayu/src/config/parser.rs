@@ -26,6 +26,7 @@
 //!                                              #        | &KeymapPrevPrefix(N) | &CancelPrefix | &SetImeStatus([on|off|toggle])
 //!                                              #        | &Toggle(LockN [, on|off|toggle])
 //!                                              #        | &Wait(ミリ秒) | &ClipboardCopy("文字列")
+//!                                              #        | &SetImeString("文字列")
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
 //!                                              #        | &ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)
@@ -1460,6 +1461,20 @@ impl Loader {
                             return self.err("`&ClipboardCopy`: 1 番目の引数（文字列）が無い");
                         }
                         out.push(Action::ClipboardCopy(a.string(0)?));
+                        continue;
+                    }
+                    if fname.eq_ignore_ascii_case("SetImeString") {
+                        let args = self.load_args(cur)?;
+                        let a = Args {
+                            fname: &fname,
+                            args: &args,
+                            loader: self,
+                        };
+                        a.no_more(1)?;
+                        if args.is_empty() {
+                            return self.err("`&SetImeString`: 1 番目の引数（文字列）が無い");
+                        }
+                        out.push(Action::SetImeString(a.string(0)?));
                         continue;
                     }
                     if fname.eq_ignore_ascii_case("Repeat") {
@@ -3923,6 +3938,31 @@ key A = &Prefix(Sub, yes)"
             load_err("key A = &ClipboardCopy(\"a\", \"b\")")
                 .to_string()
                 .contains("&ClipboardCopy")
+        );
+    }
+
+    // ---- &SetImeString -------------------------------------------------------
+
+    #[test]
+    fn set_ime_string_takes_a_string() {
+        let c = load_ok("key A = &SetImeString(\"日本語 abc\")");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::SetImeString("日本語 abc".into())]
+        );
+    }
+
+    #[test]
+    fn set_ime_string_needs_one_argument() {
+        assert!(
+            load_err("key A = &SetImeString")
+                .to_string()
+                .contains("&SetImeString")
+        );
+        assert!(
+            load_err("key A = &SetImeString(\"a\", \"b\")")
+                .to_string()
+                .contains("&SetImeString")
         );
     }
 

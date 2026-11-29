@@ -141,6 +141,7 @@ pub fn send(outputs: &[Output]) {
             | Output::Wait(_)
             | Output::Help { .. }
             | Output::ShellExecute(_)
+            | Output::SetImeString { .. }
             | Output::MayuDialog(_)
             | Output::LogClear
             | Output::InvestigateCommand

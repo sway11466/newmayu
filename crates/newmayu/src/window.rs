@@ -4,12 +4,19 @@
 //! エンジンは OS を触らず、[`Output::Func`] に「フォーカス窓」と「何をするか」を乗せて渡す。
 //! ここがそれを受け、対象の窓（最上位の窓、または MDI 子窓）を探して動かす。
 
-use newmayu_ipc::{COMMAND_MESSAGE_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS};
-use windows::Win32::Foundation::{COLORREF, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT, WPARAM};
+use newmayu_ipc::{
+    COMMAND_MESSAGE_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS, COMMAND_SET_IME_STRING,
+    IME_STRING_PIPE_NAME,
+};
+use windows::Win32::Foundation::{
+    COLORREF, CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HGLOBAL, HWND, LPARAM,
+    POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
     RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, ScreenToClient,
 };
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_OUTBOUND, WriteFile};
 use windows::Win32::System::Com::{
     COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
@@ -17,7 +24,12 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_TYPE_BYTE,
+};
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
@@ -59,6 +71,8 @@ pub struct WindowOps {
     positions: Vec<Remembered>,
     /// `&WindowSetAlpha` で半透明にした窓。
     with_alpha: Vec<HWND>,
+    /// `&SetImeString` の文字列を渡すパイプ。最初に使うときに作る。
+    ime_pipe: Option<ImePipe>,
 }
 
 impl WindowOps {
@@ -72,6 +86,21 @@ impl WindowOps {
             if let Output::Func { hwnd, func } = o {
                 self.exec(HWND(*hwnd as usize as *mut _), *func);
             }
+        }
+    }
+
+    /// `&SetImeString`: フォーカス窓の IME を通して文字列を入れる。入れるのはそのプロセスの中のフック DLL。
+    pub fn set_ime_string(&mut self, hwnd: u64, text: &str) {
+        let focus = HWND(hwnd as usize as *mut _);
+        if focus.0.is_null() {
+            return;
+        }
+        if self.ime_pipe.is_none() {
+            self.ime_pipe = ImePipe::create();
+        }
+        if let Some(pipe) = &self.ime_pipe {
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            pipe.send(focus, &bytes);
         }
     }
 
@@ -577,8 +606,130 @@ fn set_ime_status(focus: HWND, toggle: Toggle) {
     post_command(focus, COMMAND_SET_IME_STATUS, status);
 }
 
+/// `&SetImeString` で、フック DLL が文字列を読みに来るのを待つ長さ（ミリ秒）。
+/// フック DLL の居ない窓（権限の高いプロセスなど）が相手でも、ここで諦めて先へ進む。
+const IME_STRING_TIMEOUT_MS: u32 = 1000;
+
+/// `&SetImeString` の文字列をフック DLL へ渡す名前付きパイプ（yamy の `m_hookPipe`）。
+struct ImePipe {
+    pipe: HANDLE,
+    /// 接続と書き込みの完了を待つイベント。
+    event: HANDLE,
+}
+
+impl ImePipe {
+    fn create() -> Option<ImePipe> {
+        let name: Vec<u16> = IME_STRING_PIPE_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: name は NUL 終端の UTF-16。
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(name.as_ptr()),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE,
+                1,
+                0,
+                0,
+                0,
+                None,
+            )
+        };
+        if pipe.is_invalid() {
+            return None;
+        }
+        // SAFETY: 引数は値だけ。手動リセットのイベント。
+        match unsafe { CreateEventW(None, true, false, None) } {
+            Ok(event) => Some(ImePipe { pipe, event }),
+            Err(_) => {
+                // SAFETY: 直前に作った有効なハンドル。
+                let _ = unsafe { CloseHandle(pipe) };
+                None
+            }
+        }
+    }
+
+    /// 窓へ命令を送り、そのプロセスの中のフック DLL が読みに来たら文字列を書く
+    /// （yamy の funcSetImeString）。読みに来なければ諦める。
+    fn send(&self, focus: HWND, bytes: &[u8]) {
+        // 前の回の接続を切り、次の接続を待ち始めてから命令を送る
+        // SAFETY: 自分で作った有効なハンドル。
+        let _ = unsafe { DisconnectNamedPipe(self.pipe) };
+        let mut ov = self.overlapped();
+        // SAFETY: ov はこの関数が終わるまで生きていて、完了か取り消しを必ず待つ。
+        let connected = match unsafe { ConnectNamedPipe(self.pipe, Some(&mut ov)) } {
+            Ok(()) => true,
+            Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => false,
+            Err(_) => return,
+        };
+        let posted = post_command(focus, COMMAND_SET_IME_STRING, bytes.len() as isize);
+        if !connected && !(self.finish(&mut ov, posted)) {
+            return;
+        }
+        let mut ov = self.overlapped();
+        // SAFETY: bytes と ov はこの関数が終わるまで生きていて、完了か取り消しを必ず待つ。
+        match unsafe { WriteFile(self.pipe, Some(bytes), None, Some(&mut ov)) } {
+            Ok(()) => {}
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                self.finish(&mut ov, true);
+            }
+            Err(_) => {
+                // SAFETY: 自分で作った有効なハンドル。
+                let _ = unsafe { DisconnectNamedPipe(self.pipe) };
+            }
+        }
+    }
+
+    fn overlapped(&self) -> OVERLAPPED {
+        // SAFETY: 自分で作った有効なイベント。
+        let _ = unsafe { ResetEvent(self.event) };
+        OVERLAPPED {
+            hEvent: self.event,
+            ..Default::default()
+        }
+    }
+
+    /// 始めた操作が終わるのを待つ。`wait` が偽か、時間切れなら取り消してパイプを切る
+    /// （切っておけば、あとから読みに来たフック DLL が待ち続けることはない）。成功したら真。
+    fn finish(&self, ov: &mut OVERLAPPED, wait: bool) -> bool {
+        let mut n = 0;
+        // SAFETY: 自分で作った有効なイベント。
+        if wait
+            && unsafe { WaitForSingleObject(self.event, IME_STRING_TIMEOUT_MS) } == WAIT_OBJECT_0
+        {
+            // SAFETY: ov はこのパイプで始めた操作のもの。
+            if unsafe { GetOverlappedResult(self.pipe, ov, &mut n, false) }.is_ok() {
+                return true;
+            }
+        } else {
+            // SAFETY: 同上。取り消したあと、操作が終わるまで待つ（ov を手放してよくなる）。
+            unsafe {
+                let _ = CancelIo(self.pipe);
+                let _ = GetOverlappedResult(self.pipe, ov, &mut n, true);
+            }
+        }
+        // SAFETY: 自分で作った有効なハンドル。
+        let _ = unsafe { DisconnectNamedPipe(self.pipe) };
+        false
+    }
+}
+
+impl Drop for ImePipe {
+    fn drop(&mut self) {
+        // SAFETY: 自分で作った有効なハンドル。
+        unsafe {
+            let _ = DisconnectNamedPipe(self.pipe);
+            let _ = CloseHandle(self.pipe);
+            let _ = CloseHandle(self.event);
+        }
+    }
+}
+
 /// 窓へフック DLL への命令（`COMMAND_*`）と、命令ごとの値を送る。そのプロセスの中のフック DLL が受ける。
-pub(crate) fn post_command(hwnd: HWND, command: usize, value: isize) {
+/// 送れたら真。
+pub(crate) fn post_command(hwnd: HWND, command: usize, value: isize) -> bool {
     let name: Vec<u16> = COMMAND_MESSAGE_NAME
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -586,10 +737,10 @@ pub(crate) fn post_command(hwnd: HWND, command: usize, value: isize) {
     // SAFETY: name は NUL 終端の UTF-16。
     let message = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
     if message == 0 {
-        return;
+        return false;
     }
     // SAFETY: 窓ハンドルを渡すだけ。無効なら失敗する。
-    let _ = unsafe { PostMessageW(Some(hwnd), message, WPARAM(command), LPARAM(value)) };
+    unsafe { PostMessageW(Some(hwnd), message, WPARAM(command), LPARAM(value)) }.is_ok()
 }
 
 /// `&ShellExecute`: yamy の Engine::shellExecute。yamy はキー処理から外して本体の窓で呼ぶので、
