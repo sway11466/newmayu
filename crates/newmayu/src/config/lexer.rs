@@ -100,6 +100,16 @@ pub fn tokenize(src: &str) -> Result<Vec<Line>, LexError> {
     Ok(out)
 }
 
+/// 1 行のうち、コメントと行末の継続の `\` を除いた部分の長さ（バイト）と、次の行に続くか。
+/// 画面からの編集（[`crate::srcedit`]）が、行の中のコメントの位置を知るのに使う。
+/// 字句として読めない行は、行の全部を返す。
+pub fn code_span(text: &str) -> (usize, bool) {
+    match scan_line(text, 0, &mut Vec::new(), &mut false) {
+        Ok((more, end)) => (text[..end].trim_end().len(), more),
+        Err(_) => (text.trim_end().len(), false),
+    }
+}
+
 /// 1 行の字句を `tokens` に足す。次の行に続くなら `true`。
 fn tokenize_line(
     text: &str,
@@ -107,6 +117,16 @@ fn tokenize_line(
     tokens: &mut Vec<Token>,
     token_exist: &mut bool,
 ) -> Result<bool, LexError> {
+    scan_line(text, line, tokens, token_exist).map(|(more, _)| more)
+}
+
+/// [`tokenize_line`] の本体。読み終えた位置（コメントか継続の `\` の手前。バイト）も返す。
+fn scan_line(
+    text: &str,
+    line: usize,
+    tokens: &mut Vec<Token>,
+    token_exist: &mut bool,
+) -> Result<(bool, usize), LexError> {
     let mut rest = text;
     loop {
         rest = rest.trim_start();
@@ -115,7 +135,7 @@ fn tokenize_line(
             break;
         }
         if rest == "\\" {
-            return Ok(true);
+            return Ok((true, text.len() - rest.len()));
         }
 
         // 空の引数：`(` か `,` の直後の `,` `)` の前に空の名前を入れる（`()` も空の引数 1 個）
@@ -204,7 +224,7 @@ fn tokenize_line(
             rest = &rest[len..];
         }
     }
-    Ok(false)
+    Ok((false, text.len() - rest.len()))
 }
 
 fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
@@ -270,6 +290,27 @@ mod tests {
         let lines = tokenize(s).unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         lines.into_iter().next().unwrap().tokens
+    }
+
+    #[test]
+    fn code_span_stops_before_the_comment() {
+        // ` key C-s = C-f   # 検索`
+        assert_eq!(code_span(" key C-s = C-f   # 検索"), (14, false));
+    }
+
+    #[test]
+    fn code_span_ignores_a_hash_inside_a_string() {
+        assert_eq!(code_span("key A = &HelpMessage(\"#\", \"a\")"), (30, false));
+    }
+
+    #[test]
+    fn code_span_reports_a_continued_line() {
+        assert_eq!(code_span("key A = B \\"), (9, true));
+    }
+
+    #[test]
+    fn code_span_of_a_comment_line_is_empty() {
+        assert_eq!(code_span("  # コメント \\"), (0, false));
     }
 
     #[test]

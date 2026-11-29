@@ -101,6 +101,83 @@ pub fn load_str(src: &str, name: &str, dir: &Path) -> Result<Config> {
     loader.finish()
 }
 
+/// [`load`] と、読んだ文の記録。
+pub fn load_traced(path: &Path, symbols: &[String]) -> Result<(Config, Trace)> {
+    let mut loader = Loader::new();
+    loader.symbols.extend(symbols.iter().map(|s| lower(s)));
+    loader.load_file(path, 0)?;
+    let trace = std::mem::take(&mut loader.trace);
+    Ok((loader.finish()?, trace))
+}
+
+/// [`load_str`] と、読んだ文の記録。
+pub fn load_str_traced(src: &str, name: &str, dir: &Path) -> Result<(Config, Trace)> {
+    let mut loader = Loader::new();
+    loader.load_source(src, name, dir, 0)?;
+    let trace = std::mem::take(&mut loader.trace);
+    Ok((loader.finish()?, trace))
+}
+
+/// 読んだ文の記録。読んだ順。画面からの編集（doc/backlog.md feature-23。yamy に無い）が、
+/// 割り当てがどのファイルの何行目に書かれているかを知るのに使う。
+pub type Trace = Vec<Stmt>;
+
+/// 読んだ文 1 つ。`if` で読み飛ばした文は入らない。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stmt {
+    pub file: PathBuf,
+    /// 文の先頭の行（1 始まり）。
+    pub line: usize,
+    pub kind: StmtKind,
+}
+
+/// `key` / `def subst` の左辺の 1 つ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lhs {
+    pub key: Key,
+    pub mods: ModSpec,
+    pub edge: EdgeSpec,
+    pub locks: LockSpec,
+}
+
+/// `mod` 文の演算。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModAssign {
+    /// `=`
+    Set,
+    /// `+=`
+    Add,
+    /// `-=`
+    Sub,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StmtKind {
+    /// `keymap` / `keymap2` / `window`。開き直しも入る。
+    Keymap { id: KeymapId },
+    /// `key 左辺… = 動作…`。
+    Key {
+        keymap: KeymapId,
+        lhs: Vec<Lhs>,
+        actions: Vec<Action>,
+    },
+    /// `mod 修飾 (=|+=|-=) キー…`。キーは（キー, `!!` 付きか）。
+    Mod {
+        keymap: KeymapId,
+        modifier: BasicMod,
+        op: ModAssign,
+        keys: Vec<(Key, bool)>,
+    },
+    /// `def subst 左辺… = キー`。
+    Subst {
+        lhs: Vec<Lhs>,
+        to_key: Key,
+        to_mods: ModSpec,
+    },
+    /// `include "ファイル"`。`path` は読んだファイル。
+    Include { path: PathBuf },
+}
+
 /// ファイルのバイト列を文字列にする。UTF-8 として正しければ UTF-8（BOM は剥がす）、
 /// そうでなければ CP932 として復号する。どちらでもなければ、UTF-8 として読めなくなった行番号を返す。
 fn decode(bytes: &[u8]) -> std::result::Result<Cow<'_, str>, usize> {
@@ -165,6 +242,8 @@ struct Loader {
     /// エラー表示用。読んでいるファイルと行。
     file: String,
     line: usize,
+    /// 読んだ文の記録。
+    trace: Trace,
 }
 
 /// `&WindowClingToLeft` 等の yamy の名前。
@@ -586,7 +665,17 @@ impl Loader {
             current: 0,
             file: String::new(),
             line: 0,
+            trace: Vec::new(),
         }
+    }
+
+    /// 読んだ文を記録する。
+    fn record(&mut self, kind: StmtKind) {
+        self.trace.push(Stmt {
+            file: PathBuf::from(&self.file),
+            line: self.line,
+            kind,
+        });
     }
 
     fn err<T>(&self, message: impl Into<String>) -> Result<T> {
@@ -789,6 +878,7 @@ impl Loader {
             dir.join(path)
         };
         let saved_line = self.line;
+        self.record(StmtKind::Include { path: path.clone() });
         self.load_file(&path, depth + 1)?;
         self.line = saved_line;
         Ok(())
@@ -854,6 +944,19 @@ impl Loader {
         else {
             return self.err("`def subst` の右辺の先頭がキーでない");
         };
+        self.record(StmtKind::Subst {
+            lhs: lhs
+                .iter()
+                .map(|(key, m)| Lhs {
+                    key: *key,
+                    mods: m.mods,
+                    edge: m.edge,
+                    locks: m.locks,
+                })
+                .collect(),
+            to_key,
+            to_mods,
+        });
         for (key, m) in lhs {
             self.substs.insert(
                 0,
@@ -1051,9 +1154,11 @@ impl Loader {
                 ));
             }
             self.current = idx;
+            self.record(StmtKind::Keymap { id: KeymapId(idx) });
             return Ok(());
         }
         let idx = self.keymaps.len();
+        self.record(StmtKind::Keymap { id: KeymapId(idx) });
         let mut keymap = Keymap::new(name, parent);
         keymap.window = window;
         if let Some((a, text)) = default_actions {
@@ -1185,6 +1290,19 @@ impl Loader {
             }
         }
         let (actions, text) = self.load_actions_text(cur, false, false)?;
+        self.record(StmtKind::Key {
+            keymap: KeymapId(self.current),
+            lhs: lhs
+                .iter()
+                .map(|(key, m)| Lhs {
+                    key: *key,
+                    mods: m.mods,
+                    edge: m.edge,
+                    locks: m.locks,
+                })
+                .collect(),
+            actions: actions.clone(),
+        });
         let km = &mut self.keymaps[self.current].keymap;
         for (key, m) in lhs {
             km.assign_text(key, m.mods, m.edge, m.locks, actions.clone(), text.clone());
@@ -1214,6 +1332,12 @@ impl Loader {
         if cur.at_end() {
             return self.err("キー名が無い");
         }
+        let first_op = match op {
+            ModOp::New => ModAssign::Set,
+            ModOp::Add => ModAssign::Add,
+            ModOp::Sub => ModAssign::Sub,
+        };
+        let mut recorded = Vec::new();
         while let Some(mut t) = cur.next() {
             // `!!` はワンショット（yamy の AM_oneShot）。`!` `!!!` はまだ読まない
             let mut one_shot = false;
@@ -1231,6 +1355,7 @@ impl Loader {
                 _ => {}
             }
             let key = self.key_by_name(t)?;
+            recorded.push((key, one_shot));
             let ops = &mut self.keymaps[self.current].mod_ops[m.index()];
             match op {
                 ModOp::New => {
@@ -1248,6 +1373,12 @@ impl Loader {
                 }
             }
         }
+        self.record(StmtKind::Mod {
+            keymap: KeymapId(self.current),
+            modifier: m,
+            op: first_op,
+            keys: recorded,
+        });
         Ok(())
     }
 
@@ -2184,6 +2315,13 @@ impl Loader {
                 config.key_names.push((*k, n.clone()));
             }
         }
+        config.names = self
+            .names
+            .iter()
+            .chain(&self.aliases)
+            .map(|(n, i)| (n.clone(), self.keys[*i]))
+            .collect();
+        config.names.sort();
         config.keys = self.keys;
         config.sync = self.sync;
         config.substs = self.substs;
@@ -2635,6 +2773,96 @@ keymap Sub : Global"
             .message
             .contains("親は変えられない")
         );
+    }
+
+    // ---- 読んだ文の記録 ------------------------------------------------------
+
+    fn traced(body: &str) -> (Config, Vec<(usize, StmtKind)>) {
+        let src = format!("{KEYS}\n{body}");
+        let base = KEYS.lines().count();
+        let (c, trace) = load_str_traced(&src, "t.mayu", Path::new(".")).unwrap();
+        let stmts = trace
+            .into_iter()
+            .inspect(|s| assert_eq!(s.file, PathBuf::from("t.mayu")))
+            .map(|s| (s.line - base, s.kind))
+            .collect();
+        (c, stmts)
+    }
+
+    #[test]
+    fn trace_records_the_line_and_keymap_of_a_key() {
+        // keymap Sub
+        //  key C-A = B
+        let (_, t) = traced("keymap Sub\n key C-A = B");
+        assert_eq!(t[0], (1, StmtKind::Keymap { id: KeymapId(1) }));
+        let (
+            line,
+            StmtKind::Key {
+                keymap,
+                lhs,
+                actions,
+            },
+        ) = &t[1]
+        else {
+            panic!("{:?}", t[1]);
+        };
+        assert_eq!((*line, *keymap), (2, KeymapId(1)));
+        assert_eq!(lhs.len(), 1);
+        assert_eq!(lhs[0].key, A);
+        assert!(lhs[0].mods.is_pressed(BasicMod::Control));
+        assert_eq!(actions.len(), 1);
+    }
+
+    #[test]
+    fn trace_records_a_reopened_keymap() {
+        let (_, t) = traced("keymap Sub\nkeymap Global\nkeymap Sub");
+        assert_eq!(
+            t,
+            vec![
+                (1, StmtKind::Keymap { id: KeymapId(1) }),
+                (2, StmtKind::Keymap { id: KeymapId(0) }),
+                (3, StmtKind::Keymap { id: KeymapId(1) }),
+            ]
+        );
+    }
+
+    #[test]
+    fn trace_records_def_subst_and_mod() {
+        // def subst *H = *A
+        // mod alt += !!Space
+        let (_, t) = traced("def subst *H = *A\nmod alt += !!Space");
+        let (1, StmtKind::Subst { lhs, to_key, .. }) = &t[0] else {
+            panic!("{:?}", t[0]);
+        };
+        assert_eq!((lhs[0].key, *to_key), (H, A));
+        assert_eq!(
+            t[1],
+            (
+                2,
+                StmtKind::Mod {
+                    keymap: KeymapId(0),
+                    modifier: BasicMod::Alt,
+                    op: ModAssign::Add,
+                    keys: vec![(SPACE, true)],
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn trace_skips_statements_not_read() {
+        let (_, t) = traced("if ( NOPE )\n key A = B\nendif");
+        assert_eq!(t, vec![]);
+    }
+
+    #[test]
+    fn config_keeps_every_key_name_and_alias() {
+        // def key BackSpace BS = 0x0e
+        // def alias Bksp = BackSpace
+        let c = load_ok("def alias Bksp = BackSpace");
+        assert_eq!(c.key_by_name("bs"), Some(BS));
+        assert_eq!(c.key_by_name("BKSP"), Some(BS));
+        assert_eq!(c.key_by_name("nokey"), None);
     }
 
     // ---- if / else / endif --------------------------------------------------

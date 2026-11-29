@@ -1,14 +1,18 @@
-//! キーボードの絵の窓（doc/backlog.md feature-22。yamy に無い）。
+//! キーの割り当ての窓（doc/backlog.md feature-22・feature-23。yamy に無い）。
 //!
 //! 物理キーボードの絵の上に、選んだキーマップでの割り当てを出す。何を出すかは [`crate::keyview`]、
 //! キーの位置は [`crate::layout`] が決め、ここは描くだけ。
+//!
+//! ページは 2 つ。「キー入替」は絵、「ショートカット」は表。
+//! 「キー入替」では、絵のキーをクリックすると入替先を選ぶ状態になり、絵の別のキーをクリックするか、
+//! 実際にキーを押すと、中身の入った編集のダイアログが出る（表と書き込みは [`crate::keyedit`]）。
 //!
 //! 窓は専用のスレッドで作り、そこでメッセージループを回す（案内の窓と同じ。フックを処理する
 //! メインスレッドを描画で止めないため）。閉じるとスレッドも終わり、次に開くときに立て直す。
 //!
 //! - 上: キーマップの選択、区画（真ん中の区画・テンキー）の有無。標準の部品
 //! - 中: キーボードの絵。自前で描く
-//! - 下: マウスを載せたキー・クリックしたキーの説明。項目ごとの欄に出す
+//! - 下: マウスを載せたキー・クリックしたキーの説明（項目ごとの欄）、案内の 1 行、ボタン
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -24,6 +28,11 @@ use windows::Win32::Graphics::Gdi::{
     Rectangle, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Controls::{
+    NM_CUSTOMDRAW, NM_DBLCLK, NMHDR, TCIF_TEXT, TCITEMW, TCM_GETCURSEL, TCM_INSERTITEMW,
+    TCN_SELCHANGE,
+};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
     SetThreadDpiAwarenessContext,
@@ -31,19 +40,24 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HMENU,
-    IDC_ARROW, IsDialogMessageW, IsIconic, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU,
+    IDC_ARROW, IsDialogMessageW, IsIconic, KillTimer, LoadCursorW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NOTIFY, WM_PAINT, WM_SETFONT,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
+use std::path::Path;
+
+use crate::keyedit::{self, Ctx, Source};
+use crate::keytable::{Row, Tab};
 use crate::keyview::{self, CapScene, Detail, Shown, Tone};
 use crate::layout::{self, Layout, Rect, Show};
 use crate::log;
-use crate::model::{Config, KeymapId};
+use crate::model::{Config, Key, KeymapId};
+use crate::recorder::{Outcome, Recorder};
 
 // ---- 外からの窓口 ----
 
@@ -69,12 +83,26 @@ fn post(msg: u32) {
     }
 }
 
-/// 読み込んだ設定を知らせる。窓が出ていれば絵を作り直す。どのスレッドからでも呼べる。
-pub fn set_config(config: &Config) {
+/// 読んでいる設定のファイル（最初に読む `.mayu` とシンボル）。表のページが読み直すのに使う。
+static SOURCE: Mutex<Option<Arc<Source>>> = Mutex::new(None);
+
+/// 読み込んだ設定を知らせる。窓が出ていれば絵と表を作り直す。どのスレッドからでも呼べる。
+/// `root` は最初に読んだ `.mayu`（読めていなければ空）、`symbols` は `define` 済みのシンボル。
+pub fn set_config(config: &Config, root: &Path, symbols: &[String]) {
     if let Ok(mut c) = CONFIG.lock() {
         *c = Some(Arc::new(config.clone()));
     }
+    if let Ok(mut s) = SOURCE.lock() {
+        *s = Some(Arc::new(Source {
+            root: root.to_path_buf(),
+            symbols: symbols.to_vec(),
+        }));
+    }
     post(WM_REFRESH);
+}
+
+fn current_source() -> Option<Arc<Source>> {
+    SOURCE.lock().ok().and_then(|s| s.clone())
 }
 
 /// 窓を出す。出ていれば前に出す。どのスレッドからでも呼べる。
@@ -125,9 +153,23 @@ fn scale(v: i32, dpi: u32) -> i32 {
     v * dpi as i32 / 96
 }
 
-/// 絵の左上（クライアント座標）。
+/// 一番上の、ページを切り替えるタブの段の高さ。
+const TAB_H: i32 = 26;
+/// 表のページの下に並ぶボタンの幅と間。
+const BUTTON_W: i32 = 96;
+const BUTTON_GAP: i32 = 8;
+
+/// 案内の 1 行の高さ。
+const GUIDE_H: i32 = 20;
+/// 絵の下の端から、ボタンの上の端まで（説明の段と案内の行）。
+const BELOW: i32 = GAP + DETAIL_H + GAP + GUIDE_H + GAP;
+
+/// 絵の左上（クライアント座標）。「ショートカット」の表も同じ所に置く。
 fn picture_origin(dpi: u32) -> (i32, i32) {
-    (scale(MARGIN, dpi), scale(MARGIN + BAR_H + MARGIN, dpi))
+    (
+        scale(MARGIN, dpi),
+        scale(MARGIN + TAB_H + GAP + BAR_H + MARGIN, dpi),
+    )
 }
 
 /// クライアント領域の大きさ。`size` は絵の大きさ（絵の長さの単位）。
@@ -140,7 +182,7 @@ pub fn client_size(size: (i32, i32), dpi: u32) -> (i32, i32) {
     );
     (
         (ox + size.0 * q + scale(MARGIN, dpi)).max(bar),
-        oy + size.1 * q + scale(GAP + DETAIL_H + MARGIN, dpi),
+        oy + size.1 * q + scale(BELOW + DETAIL_H + MARGIN, dpi),
     )
 }
 
@@ -234,6 +276,8 @@ pub struct Picture<'a> {
     pub picked: Option<usize>,
     /// 下の欄に出す説明。どのキーも選ばれていなければ `None`（欄は空で出す）。
     pub detail: Option<&'a Detail>,
+    /// 説明の下に出す案内。
+    pub guide: &'a str,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -267,6 +311,22 @@ pub fn paint(dc: HDC, pic: &Picture) {
             bottom: oy + pic.size.1 * q + scale(GAP + DETAIL_H, dpi),
         };
         paint_detail(dc, pic.detail, pic.fonts, area, dpi);
+        if !pic.guide.is_empty() {
+            let mut line = RECT {
+                top: area.bottom + scale(GAP, dpi),
+                bottom: area.bottom + scale(GAP + GUIDE_H, dpi),
+                ..area
+            };
+            let old = SelectObject(dc, HGDIOBJ(pic.fonts.ui.0));
+            SetTextColor(dc, TEXT);
+            DrawTextW(
+                dc,
+                &mut wide(pic.guide),
+                &mut line,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            SelectObject(dc, old);
+        }
     }
 }
 
@@ -472,6 +532,23 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const ID_COMBO: usize = 101;
 const ID_NAV: usize = 102;
 const ID_NUMPAD: usize = 103;
+/// ページを切り替えるタブ（キー入替・ショートカット）。
+const ID_TAB: usize = 110;
+const TAB_NAMES: [PCWSTR; 2] = [w!("キー入替"), w!("ショートカット")];
+/// 入替先を選んでいる間の、長押しを見るタイマー。
+const TIMER_ID: usize = 1;
+/// 表のページの部品。
+const ID_LIST: usize = 201;
+const ID_ADD: usize = 202;
+const ID_EDIT: usize = 203;
+const ID_DELETE: usize = 204;
+const ID_APP: usize = 205;
+const BUTTONS: [(usize, PCWSTR); 4] = [
+    (ID_ADD, w!("追加(&A)...")),
+    (ID_EDIT, w!("編集(&E)...")),
+    (ID_DELETE, w!("削除(&D)")),
+    (ID_APP, w!("アプリを追加(&N)...")),
+];
 
 // 部品の形とメッセージ（Win32 の値。型の違う定数を混ぜないよう数で持つ）
 const WS_CHILD: u32 = 0x4000_0000;
@@ -481,6 +558,11 @@ const WS_VSCROLL: u32 = 0x0020_0000;
 const CBS_DROPDOWNLIST: u32 = 0x3;
 const CBS_HASSTRINGS: u32 = 0x200;
 const BS_AUTOCHECKBOX: u32 = 0x3;
+const WS_GROUP: u32 = 0x0002_0000;
+const WS_BORDER: u32 = 0x0080_0000;
+const LVS_REPORT: u32 = 0x1;
+const LVS_SINGLESEL: u32 = 0x4;
+const LVS_SHOWSELALWAYS: u32 = 0x8;
 const SS_LEFT: u32 = 0x0;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_GETCURSEL: u32 = 0x0147;
@@ -508,6 +590,35 @@ struct View {
     scene: Vec<CapScene>,
     hot: Option<usize>,
     picked: Option<usize>,
+    /// ページを切り替えるタブ。
+    tabs: HWND,
+    /// 出しているページ。0 はキー入替（絵と表）、1 はショートカット。
+    tab: usize,
+    /// 入替先を選んでいる間の、押したキーの記録。入れ替えるキーは `picked`。
+    pending: Option<Recorder>,
+    /// 表のページの表と、下のボタン。
+    list: HWND,
+    buttons: [HWND; 4],
+    /// 表に出している行。
+    rows: Vec<Row>,
+    /// 次に設定が読み直されたときに選ぶキーマップ名（アプリを足した直後）。
+    want: Option<String>,
+}
+
+/// ページの表の種類。
+fn table_tab(tab: usize) -> Tab {
+    if tab == 0 { Tab::Swap } else { Tab::Shortcut }
+}
+
+/// クリックやキーの結果、窓がすること。
+enum Act {
+    Nothing,
+    /// 入替先を選び始める。
+    Start,
+    /// 選ぶのをやめる。
+    Cancel,
+    /// 入替を決める（入れ替える物理キー, 入替先のキー）。
+    Swap(Key, Key),
 }
 
 impl View {
@@ -516,6 +627,84 @@ impl View {
         self.scene = keyview::scene(&self.config, &self.layout, self.show, keymap);
         self.hot = None;
         self.picked = None;
+        if self.pending.take().is_some() {
+            keyedit::stop_capture();
+        }
+    }
+
+    /// 選んでいるキーマップ。
+    fn keymap_id(&self) -> KeymapId {
+        self.ids.get(self.selected).copied().unwrap_or(KeymapId(0))
+    }
+
+    /// 絵をクリックした。
+    fn click(&mut self, p: POINT) -> Act {
+        if self.tab != 0 {
+            return Act::Nothing;
+        }
+        let hit = self.hit(p);
+        match (self.pending.take(), self.picked, hit) {
+            (Some(_), Some(from), Some(to)) if from != to => {
+                self.picked = None;
+                Act::Swap(
+                    self.scene[from].key,
+                    keyedit::looked(&self.config, self.scene[to].key),
+                )
+            }
+            (Some(_), _, _) => {
+                self.picked = None;
+                Act::Cancel
+            }
+            (None, _, Some(i)) => {
+                self.picked = Some(i);
+                self.pending = Some(Recorder::new(true, true));
+                Act::Start
+            }
+            (None, _, None) => {
+                self.picked = None;
+                Act::Nothing
+            }
+        }
+    }
+
+    /// 入替先を選んでいる間に、キーを渡した結果。
+    fn settle(&mut self, outcome: Outcome) -> Act {
+        match outcome {
+            Outcome::Nothing => Act::Nothing,
+            Outcome::Changed => {
+                let to = self
+                    .pending
+                    .take()
+                    .and_then(|r| r.strokes().first().map(|s| s.key));
+                let from = self.picked.take().and_then(|i| self.scene.get(i));
+                match (from, to) {
+                    (Some(from), Some(to)) => Act::Swap(from.key, to),
+                    _ => Act::Cancel,
+                }
+            }
+            Outcome::Confirm | Outcome::Cancel => {
+                self.pending = None;
+                self.picked = None;
+                Act::Cancel
+            }
+        }
+    }
+
+    /// 説明の下に出す案内。
+    fn guide(&self) -> String {
+        match (&self.pending, self.picked.and_then(|i| self.scene.get(i))) {
+            (Some(_), Some(cap)) => format!(
+                "「{}」の入替先: 絵のキーをクリックするか、キーを押す。入替を消すには「削除」。やめるには、同じキーをクリックするか Esc を長押しする。",
+                cap.legend
+            ),
+            _ => "絵のキーをクリックすると、そのキーの入替先を決められる。".to_string(),
+        }
+    }
+
+    /// 選んでいるキーマップの名前。
+    fn scope(&self) -> String {
+        let id = self.ids.get(self.selected).copied().unwrap_or(KeymapId(0));
+        self.config.keymap(id).name.clone()
     }
 
     fn names(&self) -> Vec<String> {
@@ -527,6 +716,9 @@ impl View {
 
     /// クライアント座標の点の下にあるキー。
     fn hit(&self, p: POINT) -> Option<usize> {
+        if self.tab != 0 {
+            return None;
+        }
         let q = scale(Q, self.dpi);
         let (ox, oy) = picture_origin(self.dpi);
         keyview::hit(
@@ -587,44 +779,69 @@ fn child(parent: HWND, class: PCWSTR, text: PCWSTR, style: u32, id: usize) -> Re
 
 /// 部品にフォントを付け、並べ、窓の大きさを絵に合わせる。
 fn place(hwnd: HWND) {
-    let Some((dpi, font, parts, size)) = with_view(|v| {
+    let Some((dpi, font, parts, size, tabs, list, buttons, tab)) = with_view(|v| {
         (
             v.dpi,
             v.fonts.ui,
             [v.label, v.combo, v.chk_nav, v.chk_numpad],
             v.layout.size(v.show),
+            v.tabs,
+            v.list,
+            v.buttons,
+            v.tab,
         )
     }) else {
         return;
     };
     let [label, combo, chk_nav, chk_numpad] = parts;
     let s = |v: i32| scale(v, dpi);
-    let mut x = MARGIN;
-    for (part, w, y, h) in [
-        (label, LABEL_W, MARGIN + 4, BAR_H - 4),
-        (combo, COMBO_W, MARGIN, COMBO_DROP_H),
-        (chk_nav, NAV_W, MARGIN, BAR_H),
-        (chk_numpad, NUMPAD_W, MARGIN, BAR_H),
-    ] {
+    // 位置と大きさはピクセル
+    let put = |part: HWND, x: i32, y: i32, w: i32, h: i32, visible: bool| {
         send(part, WM_SETFONT, font.0 as usize, 1);
         // SAFETY: このスレッドで作った部品。
-        let _ = unsafe {
-            SetWindowPos(
-                part,
-                None,
-                s(x),
-                s(y),
-                s(w),
-                s(h),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
+        unsafe {
+            let _ = SetWindowPos(part, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = ShowWindow(part, if visible { SW_SHOW } else { SW_HIDE });
+        }
+    };
+    put(
+        tabs,
+        s(MARGIN),
+        s(MARGIN),
+        client_size(size, dpi).0 - 2 * s(MARGIN),
+        s(TAB_H),
+        true,
+    );
+    let bar = MARGIN + TAB_H + GAP;
+    let mut x = MARGIN;
+    for (part, w, y, h, visible) in [
+        (label, LABEL_W, bar + 4, BAR_H - 4, true),
+        (combo, COMBO_W, bar, COMBO_DROP_H, true),
+        (chk_nav, NAV_W, bar, BAR_H, tab == 0),
+        (chk_numpad, NUMPAD_W, bar, BAR_H, tab == 0),
+    ] {
+        put(part, s(x), s(y), s(w), s(h), visible);
         x += w;
         if part != label {
             x += BAR_GAP;
         }
     }
     let (cw, ch) = client_size(size, dpi);
+    // 「ショートカット」の表は、絵と説明の所に置く。「キー入替」に表は無い
+    let (ox, oy) = picture_origin(dpi);
+    let list_w = cw - 2 * s(MARGIN);
+    let below = oy + size.1 * s(Q) + s(BELOW);
+    put(list, ox, oy, list_w, below - s(GAP) - oy, tab != 0);
+    keyedit::size_columns(list, list_w);
+    // 「キー入替」では、追加と編集は絵のクリックでするのでボタンを出さない
+    let mut x = ox;
+    for (i, b) in buttons.into_iter().enumerate() {
+        let visible = tab != 0 || matches!(BUTTONS[i].0, ID_DELETE | ID_APP);
+        put(b, x, below, s(BUTTON_W), s(DETAIL_H), visible);
+        if visible {
+            x += s(BUTTON_W + BUTTON_GAP);
+        }
+    }
     let mut rc = RECT {
         left: 0,
         top: 0,
@@ -662,10 +879,11 @@ fn refresh(hwnd: HWND) {
         return;
     };
     let Some((combo, names, selected)) = with_view(|v| {
-        let name = v
-            .ids
-            .get(v.selected)
-            .map(|id| v.config.keymap(*id).name.clone());
+        let name = v.want.take().or_else(|| {
+            v.ids
+                .get(v.selected)
+                .map(|id| v.config.keymap(*id).name.clone())
+        });
         v.config = config;
         v.ids = keyview::selectable(&v.config);
         let names = v.names();
@@ -678,11 +896,103 @@ fn refresh(hwnd: HWND) {
         return;
     };
     fill_combo(combo, &names, selected);
+    reload_table(hwnd);
+}
+
+/// 表の行を、いまのファイルから作り直す。
+fn reload_table(hwnd: HWND) {
+    let Some((tab, scope, list)) = with_view(|v| (table_tab(v.tab), v.scope(), v.list)) else {
+        return;
+    };
+    let rows = match current_source() {
+        Some(source) => keyedit::table(&source, &scope, tab).unwrap_or_else(|e| {
+            log!("キーの割り当ての表を作れない: {e}");
+            Vec::new()
+        }),
+        _ => Vec::new(),
+    };
+    with_view(|v| v.rows = rows.clone());
+    keyedit::fill(list, &rows);
     invalidate(hwnd);
+}
+
+/// 表のページのボタン。
+fn table_command(hwnd: HWND, id: usize) {
+    let Some((tab, scope, list, rows)) =
+        with_view(|v| (table_tab(v.tab), v.scope(), v.list, v.rows.clone()))
+    else {
+        return;
+    };
+    let Some(source) = current_source() else {
+        return;
+    };
+    let ctx = Ctx {
+        owner: hwnd,
+        source: &source,
+        scope: &scope,
+        tab,
+    };
+    if tab == Tab::Swap && id == ID_DELETE {
+        // 絵で選んでいるキーの入替を消す
+        let from = with_view(|v| {
+            v.pending = None;
+            v.picked.take().and_then(|i| v.scene.get(i)).map(|c| c.key)
+        })
+        .flatten();
+        perform(hwnd, Act::Cancel);
+        match from {
+            Some(from) => ctx.unswap(from),
+            None => keyedit::warn(hwnd, "絵のキーをクリックしてから「削除」を押す。"),
+        }
+        return;
+    }
+    let row = keyedit::selected(list).and_then(|i| rows.get(i));
+    match (id, row) {
+        (ID_ADD, _) => ctx.add(),
+        (ID_EDIT, Some(r)) => ctx.edit(r),
+        (ID_DELETE, Some(r)) => ctx.delete(r),
+        (ID_APP, _) => {
+            if let Some(name) = ctx.add_app() {
+                with_view(|v| v.want = Some(name));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// クリックやキーの結果を実行する。[`with_view`] の外で呼ぶ（ダイアログを出すので）。
+fn perform(hwnd: HWND, act: Act) {
+    match act {
+        Act::Nothing => return,
+        Act::Start => {
+            keyedit::start_capture(hwnd);
+            // SAFETY: このスレッドの窓。
+            unsafe { SetTimer(Some(hwnd), TIMER_ID, 50, None) };
+        }
+        Act::Cancel | Act::Swap(..) => {
+            keyedit::stop_capture();
+            // SAFETY: このスレッドの窓。
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_ID) };
+        }
+    }
+    invalidate(hwnd);
+    if let Act::Swap(from, to) = act
+        && let Some(scope) = with_view(|v| v.scope())
+        && let Some(source) = current_source()
+    {
+        Ctx {
+            owner: hwnd,
+            source: &source,
+            scope: &scope,
+            tab: Tab::Swap,
+        }
+        .swap(from, to);
+    }
 }
 
 fn ui_thread() -> Result<(), String> {
     let config = current_config().ok_or("設定がまだ読み込まれていない")?;
+    keyedit::init_controls();
     // SAFETY: このスレッドで作る窓だけに効く。
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // SAFETY: 引数なし（自分のモジュール）。
@@ -703,7 +1013,7 @@ fn ui_thread() -> Result<(), String> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("キーボードの割り当て"),
+            w!("キーの割り当て"),
             STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -719,7 +1029,16 @@ fn ui_thread() -> Result<(), String> {
     // SAFETY: 今作った窓。
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let tab = WS_TABSTOP;
-    let label = child(hwnd, w!("STATIC"), w!("キーマップ"), SS_LEFT, 0)?;
+    let tabs = child(hwnd, w!("SysTabControl32"), w!(""), tab, ID_TAB)?;
+    for (i, name) in TAB_NAMES.into_iter().enumerate() {
+        let item = TCITEMW {
+            mask: TCIF_TEXT,
+            pszText: PWSTR(name.as_ptr() as *mut u16),
+            ..Default::default()
+        };
+        send(tabs, TCM_INSERTITEMW, i, &item as *const _ as isize);
+    }
+    let label = child(hwnd, w!("STATIC"), w!("キーマップ"), SS_LEFT | WS_GROUP, 0)?;
     let combo = child(
         hwnd,
         w!("COMBOBOX"),
@@ -741,6 +1060,18 @@ fn ui_thread() -> Result<(), String> {
         BS_AUTOCHECKBOX | tab,
         ID_NUMPAD,
     )?;
+    let list = child(
+        hwnd,
+        w!("SysListView32"),
+        w!(""),
+        LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | tab,
+        ID_LIST,
+    )?;
+    keyedit::init_list(list);
+    let mut buttons = [HWND::default(); 4];
+    for (i, (id, name)) in BUTTONS.into_iter().enumerate() {
+        buttons[i] = child(hwnd, w!("BUTTON"), name, tab, id)?;
+    }
     let show = Show {
         nav: true,
         numpad: true,
@@ -762,6 +1093,13 @@ fn ui_thread() -> Result<(), String> {
         scene: Vec::new(),
         hot: None,
         picked: None,
+        tabs,
+        tab: 0,
+        pending: None,
+        list,
+        buttons,
+        rows: Vec::new(),
+        want: None,
     };
     view.rebuild();
     let names = view.names();
@@ -821,7 +1159,19 @@ fn on_paint(hwnd: HWND) {
         with_view(|v| {
             let size = v.layout.size(v.show);
             let (cw, ch) = client_size(size, v.dpi);
+            if v.tab != 0 {
+                // 「ショートカット」。部品の無い所を塗るだけ
+                let all = RECT {
+                    left: 0,
+                    top: 0,
+                    right: cw,
+                    bottom: ch,
+                };
+                FillRect(dc, &all, GetSysColorBrush(COLOR_BTNFACE));
+                return;
+            }
             let detail = v.detail();
+            let guide = v.guide();
             let pic = Picture {
                 scene: &v.scene,
                 size,
@@ -830,6 +1180,7 @@ fn on_paint(hwnd: HWND) {
                 hot: v.hot,
                 picked: v.picked,
                 detail: detail.as_ref(),
+                guide: &guide,
             };
             let mem = CreateCompatibleDC(Some(dc));
             let bmp = CreateCompatibleBitmap(dc, cw, ch);
@@ -860,8 +1211,9 @@ fn on_command(hwnd: HWND, wp: WPARAM) {
                     v.rebuild();
                 }
             });
-            invalidate(hwnd);
+            reload_table(hwnd);
         }
+        (ID_ADD | ID_EDIT | ID_DELETE | ID_APP, BN_CLICKED) => table_command(hwnd, id),
         (ID_NAV | ID_NUMPAD, BN_CLICKED) => {
             let show = Show {
                 nav: send(chk_nav, BM_GETCHECK, 0, 0) == 1,
@@ -889,6 +1241,29 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             on_command(hwnd, wp);
             return LRESULT(0);
         }
+        WM_NOTIFY => {
+            // SAFETY: WM_NOTIFY の lParam は NMHDR を指す。
+            let nm = unsafe { &*(lp.0 as *const NMHDR) };
+            if nm.idFrom == ID_TAB && nm.code == TCN_SELCHANGE {
+                let sel = send(nm.hwndFrom, TCM_GETCURSEL, 0, 0).max(0) as usize;
+                with_view(|v| {
+                    v.tab = sel;
+                    v.rebuild();
+                });
+                place(hwnd);
+                reload_table(hwnd);
+                return LRESULT(0);
+            }
+            if nm.idFrom == ID_LIST && nm.code == NM_DBLCLK {
+                table_command(hwnd, ID_EDIT);
+                return LRESULT(0);
+            }
+            if nm.idFrom == ID_LIST && nm.code == NM_CUSTOMDRAW {
+                return keyedit::custom_draw(lp, |i| {
+                    with_view(|v| v.rows.get(i).map(|r| (r.own, r.editable))).flatten()
+                });
+            }
+        }
         WM_MOUSEMOVE => {
             let p = point_of(lp);
             let changed = with_view(|v| {
@@ -910,9 +1285,51 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_LBUTTONDOWN => {
             let p = point_of(lp);
-            with_view(|v| v.picked = v.hit(p));
+            let act = with_view(|v| v.click(p)).unwrap_or(Act::Nothing);
             invalidate(hwnd);
+            perform(hwnd, act);
             return LRESULT(0);
+        }
+        keyedit::WM_CAPTURE => {
+            let input = keyedit::captured(wp, lp);
+            // SAFETY: 引数なし。
+            let now = unsafe { GetTickCount64() };
+            let act = with_view(|v| {
+                let config = v.config.clone();
+                let keymap = config.keymap(v.keymap_id());
+                let outcome = v.pending.as_mut()?.feed(&config, keymap, input, now);
+                Some(v.settle(outcome))
+            })
+            .flatten()
+            .unwrap_or(Act::Nothing);
+            perform(hwnd, act);
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            // SAFETY: 引数なし。
+            let now = unsafe { GetTickCount64() };
+            let act = with_view(|v| {
+                let outcome = v.pending.as_mut()?.tick(now);
+                Some(v.settle(outcome))
+            })
+            .flatten()
+            // 選んでいなければタイマーは要らない
+            .unwrap_or(Act::Cancel);
+            perform(hwnd, act);
+            return LRESULT(0);
+        }
+        // ほかの窓に移ったら、選ぶのをやめる（キーを取ったままにしない）
+        WM_ACTIVATE if wp.0 & 0xffff == 0 => {
+            let was = with_view(|v| {
+                let was = v.pending.take().is_some();
+                if was {
+                    v.picked = None;
+                }
+                was
+            });
+            if was == Some(true) {
+                perform(hwnd, Act::Cancel);
+            }
         }
         WM_DPICHANGED => {
             let dpi = (wp.0 & 0xffff) as u32;

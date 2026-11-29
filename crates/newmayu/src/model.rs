@@ -1150,6 +1150,8 @@ pub struct Config {
     pub substs: Vec<Subst>,
     /// `def key` の最初の名前（yamy の `Key::getName`）。`&DescribeBindings` で使う。
     pub key_names: Vec<(Key, String)>,
+    /// `def key` と `def alias` の名前の全部（小文字）。画面で打ったキー名を引くのに使う。
+    pub names: Vec<(String, Key)>,
 }
 
 impl Config {
@@ -1161,7 +1163,14 @@ impl Config {
             sync: None,
             substs: Vec::new(),
             key_names: Vec::new(),
+            names: Vec::new(),
         }
+    }
+
+    /// 名前（`def key` か `def alias`。大文字小文字は区別しない）のキー。
+    pub fn key_by_name(&self, name: &str) -> Option<Key> {
+        let l = name.to_ascii_lowercase();
+        self.names.iter().find(|(n, _)| *n == l).map(|(_, k)| *k)
     }
 
     /// キーの名前（`def key` の最初の名前）。定義の無いキーはスキャンコードで書く。

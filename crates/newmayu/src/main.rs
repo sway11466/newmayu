@@ -53,6 +53,7 @@ use newmayu::engine::{Engine, Input, Os, Output};
 use newmayu::help::Help;
 use newmayu::investigate;
 use newmayu::keyboard;
+use newmayu::keyedit;
 use newmayu::log_dialog;
 use newmayu::model::{Config, Key, LockMod};
 use newmayu::notify::{HookDll, Mailslot, SyncShare};
@@ -99,6 +100,17 @@ static LOADED: AtomicBool = AtomicBool::new(false);
 static TEST_MARK: OnceLock<Option<usize>> = OnceLock::new();
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
+        let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let test_mark = TEST_MARK.get().copied().flatten();
+        // キーの割り当ての画面がキーを記録している間は、キーをそちらへ渡し、エンジンにも OS にも流さない
+        if let Some(input) = platform::input_from_hook(k, test_mark)
+            && keyedit::capture(input)
+        {
+            return LRESULT(1);
+        }
+    }
     if code == HC_ACTION as i32 && !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed)
     {
         // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
@@ -183,14 +195,17 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
 }
 
 /// 設定を読む（yamy の `load`）。読むたびに `yamy.ini` を見直す。
-/// 読んだ `.mayu` のパスも返す。
+/// 読んだ `.mayu` のパスと、`define` 済みにしたシンボルも返す。
 ///
 /// 選択中の設定も exe のフォルダの `.mayu` も無ければ、yamy と同じく設定ダイアログを出し、
 /// OK ならもう一度探す。
-fn load_config(symbols: &[String], test_mayu: Option<&Path>) -> Result<(Config, PathBuf), String> {
+fn load_config(
+    symbols: &[String],
+    test_mayu: Option<&Path>,
+) -> Result<(Config, PathBuf, Vec<String>), String> {
     if let Some(p) = test_mayu {
         return parser::load(p, symbols)
-            .map(|c| (c, p.to_path_buf()))
+            .map(|c| (c, p.to_path_buf(), symbols.to_vec()))
             .map_err(|e| e.to_string());
     }
     let ini = Ini::beside_exe()?;
@@ -202,7 +217,7 @@ fn load_config(symbols: &[String], test_mayu: Option<&Path>) -> Result<(Config, 
             Lookup::Load { path, symbols: own } => {
                 let all: Vec<String> = symbols.iter().cloned().chain(own).collect();
                 return parser::load(&path, &all)
-                    .map(|c| (c, path))
+                    .map(|c| (c, path, all))
                     .map_err(|e| e.to_string());
             }
             Lookup::Unreadable(p) => {
@@ -224,9 +239,9 @@ fn load_config(symbols: &[String], test_mayu: Option<&Path>) -> Result<(Config, 
 /// 設定を読み直し、通ればエンジンを作り直す。通らなければ今のまま。
 fn reload(tx: &Sender<Event>, symbols: &[String], test_mayu: Option<&Path>) {
     match load_config(symbols, test_mayu) {
-        Ok((c, path)) => {
+        Ok((c, path, all)) => {
             log!("再読込: {}", path.display());
-            keyboard::set_config(&c);
+            keyboard::set_config(&c, &path, &all);
             let _ = tx.send(Event::Reload(Box::new(c)));
             LOADED.store(true, Ordering::Relaxed);
         }
@@ -605,8 +620,10 @@ fn main() -> ExitCode {
     if let Err(e) = Ini::beside_exe().and_then(log_dialog::create) {
         return fatal(&e);
     }
+    // キーの割り当ての画面が読み直す、最初に読んだ `.mayu` とシンボル。読めなければ空
+    let mut source = (PathBuf::new(), Vec::new());
     let config = match load_config(&args.symbols, args.test_mayu.as_deref()) {
-        Ok((config, path)) => {
+        Ok((config, path, all)) => {
             log!(
                 "{}: キーマップ {} 個、割付 {} 件",
                 path.display(),
@@ -618,6 +635,7 @@ fn main() -> ExitCode {
                     .sum::<usize>()
             );
             LOADED.store(true, Ordering::Relaxed);
+            source = (path, all);
             config
         }
         Err(e) => {
@@ -633,7 +651,7 @@ fn main() -> ExitCode {
         }
     };
 
-    keyboard::set_config(&config);
+    keyboard::set_config(&config, &source.0, &source.1);
 
     let (tx, rx) = channel::<Event>();
     TX.set(tx.clone()).expect("TX は一度だけ設定する");

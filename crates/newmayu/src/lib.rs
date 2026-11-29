@@ -13,7 +13,11 @@
 //! - `log_dialog`: ログダイアログ（ログの表示・クリア・フォント・詳細）
 //! - `ui`     : タスクトレイのアイコンとメニュー
 //! - `investigate`: 調査用の `&関数`（`&WindowIdentify`・`&InvestigateCommand`）の Win32 側
-//! - `keyboard`: キーボードの絵の窓（割り当てを絵の上に出す。yamy と異なる）
+//! - `keyboard`: キーの割り当ての窓（キーボードの絵と、キー入替・ショートカットの表。yamy と異なる）
+//! - `keyedit`: 表のページと編集のダイアログ、ファイルへの書き込み（yamy と異なる）
+//! - `keytable`: 表の中身と、編集の書き出し（OS 非依存。yamy と異なる）
+//! - `srcedit`: `.mayu` の文字列を行単位で書き換える（OS 非依存。yamy と異なる）
+//! - `recorder`: 押したキーの並びの記録（OS 非依存。yamy と異なる）
 //! - `keyview`: キーボードの絵に出す中身（キーごとの割り当て。OS 非依存）
 //! - `layout` : キーボードの絵のデータ（キーの位置・大きさ・刻印。OS 非依存）
 //! - `help`   : 案内の窓（`&HelpMessage` / `&HelpVariable`。yamy と異なる）
@@ -25,6 +29,8 @@ pub mod engine;
 pub mod help;
 pub mod investigate;
 pub mod keyboard;
+pub mod keyedit;
+pub mod keytable;
 pub mod keyview;
 pub mod layout;
 pub mod log;
@@ -32,7 +38,9 @@ pub mod log_dialog;
 pub mod model;
 pub mod notify;
 pub mod platform;
+pub mod recorder;
 pub mod setting;
 pub mod setting_dialog;
+pub mod srcedit;
 pub mod ui;
 pub mod window;

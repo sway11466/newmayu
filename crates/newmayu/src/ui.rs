@@ -239,7 +239,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
                 )
                 .is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_SETTING, w!("設定(&S)...")).is_ok()
-                && AppendMenuW(menu, MF_STRING, ID_KEYBOARD, w!("キーボード(&K)...")).is_ok()
+                && AppendMenuW(menu, MF_STRING, ID_KEYBOARD, w!("キーの割り当て(&K)...")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, pause_flags, ID_PAUSE, w!("一時停止")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
