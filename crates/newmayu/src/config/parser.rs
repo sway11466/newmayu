@@ -255,6 +255,32 @@ struct Loader {
     default_keyseq: Defaults,
 }
 
+/// 関数の前に修飾が書かれていたら、その関数を [`Action::Modified`] に包む
+/// （yamy の `ActionFunction::m_modifier`）。何も書かないのと同じ修飾なら包まない。
+/// `function` は（`out` の中の関数の始まり, 修飾, 押し離し）。
+fn wrap_function(
+    out: &mut [Action],
+    spans: &mut [(usize, usize, String)],
+    function: Option<(usize, ModSpec, EdgeSpec)>,
+) {
+    let Some((start, mods, edge)) = function else {
+        return;
+    };
+    let plain = Defaults::initial();
+    if mods == plain.mods && edge == plain.edge {
+        return;
+    }
+    for a in &mut out[start..] {
+        let action = Box::new(std::mem::replace(a, Action::Ignore));
+        *a = Action::Modified { mods, edge, action };
+    }
+    // 読み込み時に書き方を作った関数（`&Repeat` など）にも修飾を付ける
+    let prefix = describe::modified_key_text("", mods, edge, LockSpec::any());
+    for s in spans.iter_mut().filter(|s| s.0 >= start) {
+        s.2.insert_str(0, &prefix);
+    }
+}
+
 /// 書かなかった修飾の値。
 #[derive(Clone, Copy)]
 struct Defaults {
@@ -1561,7 +1587,10 @@ impl Loader {
         out: &mut Vec<Action>,
         spans: &mut Vec<(usize, usize, String)>,
     ) -> Result<()> {
+        // 直前に読んだ関数の（`out` の中の始まり, 前に書いた修飾, 押し離し）
+        let mut function: Option<(usize, ModSpec, EdgeSpec)> = None;
         while !cur.at_end() {
+            wrap_function(out, spans, function.take());
             let mut m = self.load_modifier(cur, self.default_keyseq)?;
             if !locks_ok {
                 if m.locks_specified {
@@ -1597,6 +1626,7 @@ impl Loader {
                     let Some(t) = cur.next() else {
                         return self.err("`&` の後は関数名");
                     };
+                    function = Some((out.len(), m.mods, m.edge));
                     let fname = self.name_of(t)?;
                     if fname.eq_ignore_ascii_case("Default") {
                         out.push(Action::Default);
@@ -1892,6 +1922,7 @@ impl Loader {
                 }
             }
         }
+        wrap_function(out, spans, function.take());
         if in_paren {
             return self.err("`)` が無い");
         }
@@ -4103,6 +4134,52 @@ keymap Sub : Global"
         // key A = &Sync &WindowMaximize
         let c = load_ok("def sync = E0-0x7e\nkey A = &Sync &WindowMaximize");
         assert_eq!(only(global(&c), A).actions[0], Action::Sync);
+    }
+
+    #[test]
+    fn a_modifier_before_a_function_is_kept() {
+        // マニュアルの例: key A = C-&Sync *&WindowMaximize
+        let c = load_ok("key A = C-&Sync *&WindowMaximize D-&Sync &Sync");
+        let a = only(global(&c), A);
+        let Action::Modified { mods, edge, action } = &a.actions[0] else {
+            panic!("{:?}", a.actions[0]);
+        };
+        assert!(mods.is_pressed(BasicMod::Control) && !mods.is_pressed(BasicMod::Shift));
+        assert!(!mods.is_dontcare(BasicMod::Shift));
+        assert_eq!((*edge, &**action), (EdgeSpec::Both, &Action::Sync));
+        // `*` は全部の修飾を問わないにする
+        let Action::Modified { mods, action, .. } = &a.actions[1] else {
+            panic!("{:?}", a.actions[1]);
+        };
+        assert!(mods.is_dontcare(BasicMod::Control));
+        assert!(matches!(**action, Action::Func(Func::WindowMaximize(_))));
+        // D- は押したときだけ
+        let Action::Modified { mods, edge, .. } = &a.actions[2] else {
+            panic!("{:?}", a.actions[2]);
+        };
+        assert_eq!(*edge, EdgeSpec::Down);
+        assert!(!mods.is_pressed(BasicMod::Control) && !mods.is_dontcare(BasicMod::Control));
+        // 何も書かなければ包まない
+        assert_eq!(a.actions[3], Action::Sync);
+        assert_eq!(
+            a.text,
+            "C-&Sync &WindowMaximize(overlapped)  D-&Sync &Sync "
+        );
+    }
+
+    #[test]
+    fn a_changed_default_modifier_reaches_functions() {
+        // 動作列の既定の修飾を変えると、何も書かない関数にも付く
+        let c = load_ok("key = C-\nkey A = &Sync");
+        let Action::Modified { mods, .. } = &only(global(&c), A).actions[0] else {
+            panic!("包まれていない");
+        };
+        assert!(mods.is_pressed(BasicMod::Control));
+    }
+
+    #[test]
+    fn a_lock_prefix_before_a_function_is_an_error() {
+        assert!(load_err("key A = IC-&Sync").message.contains("出力キー"));
     }
 
     #[test]

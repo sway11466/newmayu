@@ -640,8 +640,17 @@ pub enum Action {
         seq2: Vec<Action>,
     },
     /// `&Sync`: ここまでに出したキーがフォーカス窓で処理されるのを待つ。押したときだけ。
-    /// コンソール窓では待たない（yamy と同じ）。
+    /// コンソール窓では待たない（yamy と同じ）。待つ前に、Shift / Alt / Control / Windows を
+    /// 離す（`C-&Sync` のように修飾を書けば、[`Action::Modified`] の修飾に揃える）。
     Sync,
+    /// 修飾を前に書いた関数（`D-&WindowMaximize`、`C-&Sync`）。何も書かないのと同じ修飾なら
+    /// これには包まない。`edge` が `Down` なら押したときだけ、`Up` なら離したときだけ、
+    /// 中の関数を動かす。`mods` を使うのは `&Sync` だけ。
+    Modified {
+        mods: ModSpec,
+        edge: EdgeSpec,
+        action: Box<Action>,
+    },
     /// `&KeymapPrevPrefix(N)`: N 回前の `&Prefix` を実行したときのキーマップで引き直す。
     /// N が 0 以下か、そこまで `&Prefix` を重ねていなければ何もしない。
     KeymapPrevPrefix(i32),

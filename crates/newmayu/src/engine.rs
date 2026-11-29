@@ -720,9 +720,20 @@ impl Engine {
                 None => self.generate_default(os, key, event_mods, edge),
             },
             Action::Ignore => {}
-            Action::Sync => {
-                if edge == Edge::Down && !self.focus_is_console {
-                    os.output(Output::Sync);
+            // 何も書かない &Sync の修飾は、Shift / Alt / Control / Windows を全部離す
+            Action::Sync => self.sync(os, edge, ModSpec::none()),
+            Action::Modified {
+                mods,
+                edge: spec,
+                action,
+            } => {
+                // yamy の generateActionEvents: U- D- に合う側でだけ関数を呼ぶ
+                if !spec.matches(edge) {
+                    return;
+                }
+                match &**action {
+                    Action::Sync => self.sync(os, edge, *mods),
+                    a => self.generate_action_events(os, a, edge, keymap_id, cur, depth),
                 }
             }
             Action::Toggle(lock, toggle) => {
@@ -975,6 +986,18 @@ impl Engine {
         };
         let actions = actions.to_vec();
         self.generate_key_seq_events(os, &actions, Part::All, keymap_id, cur, depth);
+    }
+
+    /// `&Sync`（yamy の `funcSync`）: 押したときに、OS 側の修飾を関数の前に書いた修飾に揃えて
+    /// から、同期キーを出して待つ。コンソール窓では待たない。
+    fn sync(&mut self, os: &mut dyn Os, edge: Edge, mods: ModSpec) {
+        if edge != Edge::Down {
+            return;
+        }
+        self.generate_modifier_events(os, mods);
+        if !self.focus_is_console {
+            os.output(Output::Sync);
+        }
     }
 
     /// 出力キーに必要な修飾を OS 側で揃える。dontcare の修飾は触らない。
@@ -2113,6 +2136,91 @@ mod tests {
         assert!(!e.set_focus(1, "a.exe:Edit", "t"));
         assert!(e.set_focus(1, "a.exe:Edit", "u"));
         assert!(e.set_focus(2, "a.exe:Edit", "u"));
+    }
+
+    /// `key C-A = 動作…`（Control は LControl）。
+    fn control_a(actions: Vec<Action>) -> Engine {
+        let (config, mut global) = base();
+        global.assign(
+            A,
+            ModSpec::none().with(BasicMod::Control),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            actions,
+        );
+        let mut e = engine(config, vec![global]);
+        e.set_focus(1, "x.exe:Edit", "");
+        feed(&mut e, Input::down(L_CONTROL));
+        e
+    }
+
+    fn modified(mods: ModSpec, edge: EdgeSpec, action: Action) -> Action {
+        Action::Modified {
+            mods,
+            edge,
+            action: Box::new(action),
+        }
+    }
+
+    #[test]
+    fn sync_releases_the_modifiers_before_waiting() {
+        // key C-A = &Sync: 何も書かない &Sync は修飾を全部離してから待つ
+        let mut e = control_a(vec![Action::Sync]);
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Release(L_CONTROL), Output::Sync]
+        );
+    }
+
+    #[test]
+    fn sync_sets_the_modifiers_written_before_it() {
+        // key C-A = C-&Sync: Control を押したまま待つ
+        let c = ModSpec::none().with(BasicMod::Control);
+        let mut e = control_a(vec![modified(c, EdgeSpec::Both, Action::Sync)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Sync]);
+
+        // key C-A = *&Sync: 修飾には触らない
+        let mut e = control_a(vec![modified(ModSpec::any(), EdgeSpec::Both, Action::Sync)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Sync]);
+
+        // key A = C-&Sync: 押されていなければ押す
+        let (config, mut global) = base();
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![modified(c, EdgeSpec::Both, Action::Sync)],
+        );
+        let mut e = engine(config, vec![global]);
+        e.set_focus(1, "x.exe:Edit", "");
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(L_CONTROL), Output::Sync]
+        );
+    }
+
+    #[test]
+    fn up_and_down_before_a_function_choose_when_it_runs() {
+        // key A = D-&Toggle(Lock0): &Toggle は離しで切り替えるので、押しだけでは動かない
+        let toggle = Action::Toggle(LockMod::Lock0, Toggle::Toggle);
+        let engine_of = |edge| {
+            let (config, mut global) = base();
+            global.assign(
+                A,
+                ModSpec::none(),
+                EdgeSpec::Both,
+                LockSpec::any(),
+                vec![modified(ModSpec::none(), edge, toggle.clone())],
+            );
+            engine(config, vec![global])
+        };
+        let mut e = engine_of(EdgeSpec::Down);
+        tap(&mut e, A);
+        assert!(!e.locks.contains(LockMod::Lock0));
+        let mut e = engine_of(EdgeSpec::Up);
+        tap(&mut e, A);
+        assert!(e.locks.contains(LockMod::Lock0));
     }
 
     #[test]

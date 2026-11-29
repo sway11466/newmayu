@@ -424,6 +424,13 @@ pub fn action_text(
         Action::EmacsEditKillLineFunc => "&EmacsEditKillLineFunc".to_string(),
         Action::EmacsEditKillLinePred { .. } => kill_line_pred_text("$", "$"),
         Action::Sync => "&Sync".to_string(),
+        // yamy は関数の前に修飾を書く（`ActionFunction::output`）
+        Action::Modified { mods, edge, action } => modified_key_text(
+            &action_text(action, key_name, keymap_name),
+            *mods,
+            *edge,
+            LockSpec::any(),
+        ),
         Action::KeymapPrevPrefix(n) => func("KeymapPrevPrefix", &[n.to_string()]),
         Action::CancelPrefix => "&CancelPrefix".to_string(),
         Action::Toggle(lock, x) => func(
@@ -706,6 +713,14 @@ mod tests {
     #[test]
     fn functions_are_like_yamy() {
         assert_eq!(t(&Action::Sync), "&Sync");
+        assert_eq!(
+            t(&Action::Modified {
+                mods: ModSpec::none().with(BasicMod::Control),
+                edge: EdgeSpec::Down,
+                action: Box::new(Action::Sync),
+            }),
+            "D-C-&Sync"
+        );
         assert_eq!(t(&Action::Prefix(KeymapId(1), true)), "&Prefix(Sub, true) ");
         assert_eq!(
             t(&Action::Prefix(KeymapId(1), false)),
