@@ -184,11 +184,11 @@ fn scan_line(
                     message: format!("閉じる {c} が無い"),
                 });
             };
-            let s = unescape(&body[..end]);
+            let s = &body[..end];
             tokens.push(if c == '/' {
-                Token::Regex(s)
+                Token::Regex(unescape(s))
             } else {
-                Token::Str(s)
+                Token::Str(unescape_string(s, c))
             });
             rest = &body[end + 1..];
             continue;
@@ -264,6 +264,123 @@ fn parse_number_prefix(s: &str) -> Option<(i64, usize)> {
     Some((if neg { -value } else { value }, end))
 }
 
+/// 文字列 `"…"` `'…'` の中身の `\` を読み替える（yamy の `interpretMetaCharacters`）。
+/// `quote` は囲んだ文字。yamy と同じく UTF-16 の単位で扱う。
+///
+/// - `\a \e \f \n \r \t \v` は制御文字、`\' \" \\` と `\囲んだ文字` はその文字
+/// - `\cX` はコントロール文字（`\c[` は ESC）。X が当てはまらなければ何も出さず、X は普通に読む
+/// - `\xXXXX` `\x{XXXX}` は 16 進、`\0XXX` `\1XXX`…`\7XXX` は 8 進の文字。0 なら何も出さない
+/// - それ以外の `\X` は `\X` のまま
+/// - 文字コード 0 ができたら、そこで文字列が終わる（yamy は C の文字列として返す）
+fn unescape_string(s: &str, quote: char) -> String {
+    const BACKSLASH: u16 = b'\\' as u16;
+    let src: Vec<u16> = s.encode_utf16().collect();
+    let mut out: Vec<u16> = Vec::with_capacity(src.len());
+    // i 文字目が ASCII の文字ならその文字
+    let ascii = |i: usize| -> Option<char> {
+        src.get(i)
+            .and_then(|u| u8::try_from(*u).ok())
+            .map(char::from)
+    };
+    // i 文字目から基数 radix の数を読む。戻り値は (値, 読み終えた位置)。桁あふれは C の int と同じく回る
+    let number = |mut i: usize, radix: u32| -> (i32, usize) {
+        let mut n: i32 = 0;
+        while let Some(d) = ascii(i).and_then(|c| c.to_digit(radix)) {
+            n = n.wrapping_mul(radix as i32).wrapping_add(d as i32);
+            i += 1;
+        }
+        (n, i)
+    };
+    let mut i = 0;
+    while i < src.len() {
+        if src[i] != BACKSLASH || i + 1 == src.len() {
+            out.push(src[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let u = src[i];
+        if u == quote as u16 {
+            out.push(u);
+            i += 1;
+            continue;
+        }
+        let simple = match ascii(i) {
+            Some('a') => Some(0x07),
+            Some('e') => Some(0x1b),
+            Some('f') => Some(0x0c),
+            Some('n') => Some(0x0a),
+            Some('r') => Some(0x0d),
+            Some('t') => Some(0x09),
+            Some('v') => Some(0x0b),
+            Some(c @ ('\'' | '"' | '\\')) => Some(c as u16),
+            _ => None,
+        };
+        if let Some(code) = simple {
+            out.push(code);
+            i += 1;
+            continue;
+        }
+        match ascii(i) {
+            Some('c') => {
+                i += 1;
+                if let Some(code) = ascii(i).and_then(control_code) {
+                    out.push(code);
+                    i += 1;
+                }
+            }
+            Some('x' | 'X') => {
+                i += 1;
+                let brace = ascii(i) == Some('{');
+                if brace {
+                    i += 1;
+                }
+                let (n, end) = number(i, 16);
+                i = end;
+                if brace && ascii(i) == Some('}') {
+                    i += 1;
+                }
+                if n > 0 {
+                    out.push(n as u16);
+                }
+            }
+            Some('0'..='7') => {
+                let (n, end) = number(i, 8);
+                i = end;
+                if n > 0 {
+                    out.push(n as u16);
+                }
+            }
+            _ => {
+                out.push(BACKSLASH);
+                out.push(u);
+                i += 1;
+            }
+        }
+    }
+    if let Some(end) = out.iter().position(|u| *u == 0) {
+        out.truncate(end);
+    }
+    String::from_utf16_lossy(&out)
+}
+
+/// `\cX` の X が表すコントロール文字（yamy の `ctrlchar` / `ctrlcode` の表）。
+fn control_code(c: char) -> Option<u16> {
+    match c {
+        '@' => Some(0),
+        'A'..='Z' => Some(c as u16 - 'A' as u16 + 1),
+        'a'..='z' => Some(c as u16 - 'a' as u16 + 1),
+        '[' => Some(27),
+        '\\' => Some(28),
+        ']' => Some(29),
+        '^' => Some(30),
+        '_' => Some(31),
+        '?' => Some(127),
+        _ => None,
+    }
+}
+
+/// 正規表現 `/…/` の中身の `\` を読み替える。
 fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -290,6 +407,52 @@ mod tests {
         let lines = tokenize(s).unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
         lines.into_iter().next().unwrap().tokens
+    }
+
+    fn string(src: &str) -> String {
+        match toks(src).as_slice() {
+            [Token::Str(s)] => s.clone(),
+            t => panic!("{t:?}"),
+        }
+    }
+
+    #[test]
+    fn string_escapes_make_control_characters() {
+        assert_eq!(string(r#""\a\e\f\n\r\t\v""#), "\x07\x1b\x0c\n\r\t\x0b");
+        assert_eq!(string(r#""\'\"\\""#), "'\"\\");
+        // 囲んだ文字は `\` を付ければ書ける
+        assert_eq!(string(r#"'a\'b\"c'"#), "a'b\"c");
+    }
+
+    #[test]
+    fn string_escape_c_makes_a_control_character() {
+        assert_eq!(string(r#""\cA\c[\c?\cz\c_""#), "\x01\x1b\x7f\x1a\x1f");
+        // 当てはまらない文字なら何も出さず、その文字は普通に読む
+        assert_eq!(string(r#""\c1""#), "1");
+    }
+
+    #[test]
+    fn string_escape_x_is_a_hexadecimal_character() {
+        assert_eq!(string(r#""\x41 \x{3042}\X3042z""#), "A ああz");
+        // 桁が無ければ何も出さない
+        assert_eq!(string(r#""\xZ""#), "Z");
+        // UTF-16 の単位を 2 つ並べれば 1 文字になる
+        assert_eq!(string(r#""\xD83D\xDE00""#), "😀");
+    }
+
+    #[test]
+    fn string_escape_digit_is_an_octal_character() {
+        assert_eq!(string(r#""\101\0102\0!""#), "AB!");
+    }
+
+    #[test]
+    fn other_string_escapes_keep_the_backslash() {
+        assert_eq!(string(r#""\q\.\P""#), "\\q\\.\\P");
+    }
+
+    #[test]
+    fn a_string_ends_at_a_zero_character() {
+        assert_eq!(string(r#""ab\c@cd""#), "ab");
     }
 
     #[test]
