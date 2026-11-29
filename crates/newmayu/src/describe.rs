@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, KeymapId, LockMod, LockSpec,
-    ModSpec, MonitorFrom, ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
+    ModMode, ModSpec, MonitorFrom, ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
 };
 
 /// yamy の `Modifier::Type` の並び（ビットの位置）。
@@ -589,9 +589,12 @@ impl Describer<'_> {
                 }
                 let mut line = format!(" mod {}\t= ", mod_type_name(m));
                 for k in keys {
-                    if km.is_one_shot(m, *k) {
-                        line.push_str("!!");
-                    }
+                    line.push_str(match km.mod_mode(m, *k) {
+                        ModMode::Normal => "",
+                        ModMode::True => "!",
+                        ModMode::OneShot => "!!",
+                        ModMode::OneShotRepeatable => "!!!",
+                    });
                     line.push_str(&self.key_name(*k));
                     line.push(' ');
                 }
@@ -1184,6 +1187,8 @@ mod tests {
         // mod shift = !!A
         let mut global = Keymap::global();
         global.add_one_shot_mod_key(BasicMod::Shift, A);
+        global.add_mod_key_as(BasicMod::Alt, A, ModMode::True);
+        global.add_mod_key_as(BasicMod::Control, A, ModMode::OneShotRepeatable);
         let mut config = Config::new(vec![global]);
         config.key_names = vec![(A, "A".into())];
         assert_eq!(
@@ -1191,6 +1196,8 @@ mod tests {
             [
                 "window Global ( /.*/ || /.*/ ) = &OtherWindowClass ",
                 " mod Shift\t= !!A ",
+                " mod Alt\t= !A ",
+                " mod Control\t= !!!A ",
                 "",
                 "",
             ]

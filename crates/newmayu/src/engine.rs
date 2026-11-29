@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{
     Action, BasicMod, Config, Edge, EdgeSpec, EventKind, ForegroundMatch, Func, HelpText, Key,
-    KeymapId, LockMod, LockSpec, LockState, ModSpec, ModState, ShellExecute, ShowCommand, StrArg,
-    Toggle,
+    KeymapId, LockMod, LockSpec, LockState, ModMode, ModSpec, ModState, ShellExecute, ShowCommand,
+    StrArg, Toggle,
 };
 
 /// フックから届く 1 イベント。
@@ -193,8 +193,11 @@ pub struct Engine {
     /// 複数スキャンコードのキーの組み立て途中（yamy の `keyboardHandler` の `key`）。
     /// 押し・離しは最初のスキャンコードのもの。
     pending: Option<Input>,
-    /// `!!` の修飾キーを押したときの修飾と鍵（yamy の `m_oneShotKey`）。他のキーを押したら消す。
-    one_shot: Option<(ModState, ModSpec, LockState)>,
+    /// `!!` `!!!` の修飾キーを押したときの、そのキーと修飾と鍵（yamy の `m_oneShotKey`）。
+    /// 他のキーを押したら消す。
+    one_shot: Option<(Key, ModState, ModSpec, LockState)>,
+    /// `!!!` の修飾キーがキーリピートした回数（yamy の `m_oneShotRepeatableRepeatCount`）。
+    one_shot_repeat_count: u32,
     /// 続けて kill-line したときに溜めた文字列（yamy の `EmacsEditKillLine::m_buf`）。
     kill_line: String,
     /// この入力の処理で kill-line の関数が呼ばれなければ `kill_line` を捨てる
@@ -222,6 +225,7 @@ impl Engine {
             variable: 0,
             pending: None,
             one_shot: None,
+            one_shot_repeat_count: 0,
             kill_line: String::new(),
             kill_line_reset: false,
             pressed: HashSet::new(),
@@ -384,19 +388,43 @@ impl Engine {
             locks = lock_spec.apply(locks);
         }
 
-        if own_mod.is_some() && self.is_prefix && self.ignore_mods_for_prefix {
+        // 修飾キーの働き方。&Prefix の後で修飾を無視する間は、どの修飾キーも真のモディファイヤ
+        let mode = own_mod.map(|m| {
+            if self.is_prefix && self.ignore_mods_for_prefix {
+                ModMode::True
+            } else {
+                keymap.mod_mode(m, key)
+            }
+        });
+        let delay = self.config.one_shot_repeatable_delay;
+        if mode == Some(ModMode::True) {
             // 真のモディファイヤ（yamy の AM_true）: 押されたことだけ覚え、OS へは何も出さない
-        } else if own_mod.is_some_and(|m| keymap.is_one_shot(m, key)) {
-            // `!!` の修飾キー（yamy の AM_oneShot）: 押しでは何も出さない。他のキーを押さずに離したら、
-            // 押したときの修飾でこのキーを押して離す
+        } else if let Some(mode @ (ModMode::OneShot | ModMode::OneShotRepeatable)) = mode {
+            // `!!` `!!!` の修飾キー（yamy の AM_oneShot / AM_oneShotRepeatable）: 押しでは何も
+            // 出さない。他のキーを押さずに離したら、押したときの修飾でこのキーを押して離す。
+            // `!!!` は、キーリピートの押しでこのキーを押す（最初の `delay` 回は出さない）
             match edge {
-                Edge::Down => self.one_shot = Some((state, event_mods, locks)),
+                Edge::Down => {
+                    let repeating = mode == ModMode::OneShotRepeatable
+                        && self.one_shot.is_some_and(|o| o.0 == key);
+                    if repeating {
+                        if self.one_shot_repeat_count >= delay {
+                            let k = (state, event_mods, locks);
+                            self.begin_generating(os, key, Edge::Down, k, false);
+                        }
+                        self.one_shot_repeat_count = self.one_shot_repeat_count.wrapping_add(1);
+                    } else {
+                        self.one_shot = Some((key, state, event_mods, locks));
+                        self.one_shot_repeat_count = 0;
+                    }
+                }
                 Edge::Up => {
-                    if let Some((state, event_mods, locks)) = self.one_shot.take() {
+                    if let Some((_, state, event_mods, locks)) = self.one_shot.take() {
                         let k = (state, event_mods, locks);
                         self.begin_generating(os, key, Edge::Down, k, false);
                         self.begin_generating(os, key, Edge::Up, k, false);
                     }
+                    self.one_shot_repeat_count = 0;
                 }
             }
         } else {
@@ -1330,6 +1358,82 @@ mod tests {
             feed(&mut e, Input::up(L_WIN)),
             vec![Output::Press(L_WIN), Output::Release(L_WIN)]
         );
+    }
+
+    #[test]
+    fn true_modifier_only_acts_as_a_modifier() {
+        // def mod Windows = LWin / mod win = !LWin
+        let (mut config, mut global) = base();
+        config.def_mod(BasicMod::Windows, [L_WIN]);
+        global.add_mod_key_as(BasicMod::Windows, L_WIN, ModMode::True);
+        let mut e = engine(config, vec![global]);
+
+        // 単独では押しても離しても何も出さない
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(feed(&mut e, Input::up(L_WIN)), vec![]);
+        // 押している間は修飾として効く
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(L_WIN), Output::Press(A)]
+        );
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(A)]);
+        assert_eq!(feed(&mut e, Input::up(L_WIN)), vec![Output::Release(L_WIN)]);
+    }
+
+    /// `def mod Windows = LWin` と `mod win = !!!LWin`、`def option delay-of !!! = delay`。
+    fn repeatable_win(delay: u32) -> Engine {
+        let (mut config, mut global) = base();
+        config.def_mod(BasicMod::Windows, [L_WIN]);
+        config.one_shot_repeatable_delay = delay;
+        global.add_mod_key_as(BasicMod::Windows, L_WIN, ModMode::OneShotRepeatable);
+        engine(config, vec![global])
+    }
+
+    #[test]
+    fn one_shot_repeatable_modifier_repeats_the_key() {
+        let mut e = repeatable_win(0);
+        // 最初の押しでは何も出さず、キーリピートの押しでこのキーを押す
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![Output::Press(L_WIN)]);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![Output::Press(L_WIN)]);
+        // 離しでは、One Shot と同じく押して離す
+        assert_eq!(
+            feed(&mut e, Input::up(L_WIN)),
+            vec![Output::Press(L_WIN), Output::Release(L_WIN)]
+        );
+        // リピートしなければ One Shot と同じ
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(
+            feed(&mut e, Input::up(L_WIN)),
+            vec![Output::Press(L_WIN), Output::Release(L_WIN)]
+        );
+    }
+
+    #[test]
+    fn one_shot_repeatable_modifier_waits_for_the_delay() {
+        let mut e = repeatable_win(2);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        // 最初の 2 回のキーリピートは無視する
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![Output::Press(L_WIN)]);
+        feed(&mut e, Input::up(L_WIN));
+        // 回数は押し直すたびに数え直す
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+    }
+
+    #[test]
+    fn one_shot_repeatable_modifier_with_other_key_acts_as_modifier() {
+        let mut e = repeatable_win(0);
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(L_WIN), Output::Press(A)]
+        );
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(A)]);
+        assert_eq!(feed(&mut e, Input::up(L_WIN)), vec![Output::Release(L_WIN)]);
     }
 
     #[test]

@@ -45,7 +45,8 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`def option`、上記以外の `&関数`、`!`/`!!!`、`mod !!MODNAME`、割当修飾の T- TS-）は
+//! これ以外（`delay-of !!!` 以外の `def option`、上記以外の `&関数`、`mod !!MODNAME`、
+//! 割当修飾の T- TS-）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
@@ -61,8 +62,8 @@ use super::vkeys::vk_by_name;
 use crate::describe;
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, ForegroundMatch, Func, Gravity, HelpText, Key,
-    Keymap, KeymapId, LockMod, LockSpec, ModSpec, MonitorFrom, ScanCode, ScanPrefix, ShellExecute,
-    ShowCommand, StrArg, Subst, Target, ToWindow, Toggle, WindowMatch, WindowOp,
+    Keymap, KeymapId, LockMod, LockSpec, ModMode, ModSpec, MonitorFrom, ScanCode, ScanPrefix,
+    ShellExecute, ShowCommand, StrArg, Subst, Target, ToWindow, Toggle, WindowMatch, WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -161,12 +162,12 @@ pub enum StmtKind {
         lhs: Vec<Lhs>,
         actions: Vec<Action>,
     },
-    /// `mod 修飾 (=|+=|-=) キー…`。キーは（キー, `!!` 付きか）。
+    /// `mod 修飾 (=|+=|-=) キー…`。キーは（キー, 働き方）。
     Mod {
         keymap: KeymapId,
         modifier: BasicMod,
         op: ModAssign,
-        keys: Vec<(Key, bool)>,
+        keys: Vec<(Key, ModMode)>,
     },
     /// `def subst 左辺… = キー`。
     Subst {
@@ -206,10 +207,10 @@ enum ModOp {
 }
 
 /// 構築中のキーマップ。`mod` 文は親の確定を待つので、ここでは演算のまま持つ。
-/// 各項は（演算, キー, `!!` 付きか）。
+/// 各項は（演算, キー, 働き方）。
 struct KeymapBuild {
     keymap: Keymap,
-    mod_ops: [Vec<(ModOp, Key, bool)>; BasicMod::ALL.len()],
+    mod_ops: [Vec<(ModOp, Key, ModMode)>; BasicMod::ALL.len()],
 }
 
 struct Loader {
@@ -235,6 +236,8 @@ struct Loader {
     sync: Option<Key>,
     /// `def subst`。照合する順（後に書いたものが先）。
     substs: Vec<Subst>,
+    /// `def option delay-of !!! = N`。
+    one_shot_repeatable_delay: u32,
     keymaps: Vec<KeymapBuild>,
     /// キーマップ名（小文字化）→ `keymaps` の添字。
     keymap_names: HashMap<String, usize>,
@@ -698,6 +701,7 @@ impl Loader {
             keyseq_names: HashMap::new(),
             sync: None,
             substs: Vec::new(),
+            one_shot_repeatable_delay: 0,
             keymaps: vec![global],
             keymap_names,
             current: 0,
@@ -954,9 +958,29 @@ impl Loader {
                 self.expect_end(cur)
             }
             "subst" => self.load_def_subst(cur),
-            "option" => self.err(format!("`def {what}` は未対応")),
+            "option" => self.load_def_option(cur),
             _ => self.err(format!("知らない定義 `def {what}`")),
         }
+    }
+
+    /// `def option 名前 … = 値`（yamy の `load_DEFINE_OPTION`）。読めるのは `delay-of !!!` だけ。
+    fn load_def_option(&mut self, cur: &mut Cur) -> Result<()> {
+        let name = match cur.next() {
+            Some(Token::Name(n)) => n.clone(),
+            Some(t) => t.to_string(),
+            None => return self.err("def option の後は名前"),
+        };
+        if !name.eq_ignore_ascii_case("delay-of") {
+            return self.err(format!("`def option {name}` は未対応"));
+        }
+        self.expect_sym(cur, "!!!")?;
+        self.expect_sym(cur, "=")?;
+        let Some(Token::Number(v, _)) = cur.next() else {
+            return self.err("`def option delay-of !!! =` の後は数");
+        };
+        // 負の数は yamy と同じく符号なしに読み替える（とても大きな回数になる）
+        self.one_shot_repeatable_delay = *v as u32;
+        self.expect_end(cur)
     }
 
     /// `def subst MODKEY... (=|=>) ACTION...`（yamy の `load_DEFINE_SUBSTITUTE`）。
@@ -1381,36 +1405,34 @@ impl Loader {
         };
         let mut recorded = Vec::new();
         while let Some(mut t) = cur.next() {
-            // `!!` はワンショット（yamy の AM_oneShot）。`!` `!!!` はまだ読まない
-            let mut one_shot = false;
-            match t {
-                Token::Sym("!!") => {
-                    one_shot = true;
-                    let Some(next) = cur.next() else {
-                        return self.err("`!!` の後はキー名");
-                    };
-                    t = next;
-                }
-                Token::Sym(s @ ("!" | "!!!")) => {
-                    return self.err(format!("`{s}`（修飾キーの単独押し動作）は未対応"));
-                }
-                _ => {}
+            // キー名の前の `!` `!!` `!!!` は働き方（yamy の AssignMode）
+            let mode = match t {
+                Token::Sym("!") => ModMode::True,
+                Token::Sym("!!") => ModMode::OneShot,
+                Token::Sym("!!!") => ModMode::OneShotRepeatable,
+                _ => ModMode::Normal,
+            };
+            if mode != ModMode::Normal {
+                let Some(next) = cur.next() else {
+                    return self.err(format!("`{t}` の後はキー名"));
+                };
+                t = next;
             }
             let key = self.key_by_name(t)?;
-            recorded.push((key, one_shot));
+            recorded.push((key, mode));
             let ops = &mut self.keymaps[self.current].mod_ops[m.index()];
             match op {
                 ModOp::New => {
                     ops.clear();
-                    ops.push((ModOp::New, key, one_shot));
+                    ops.push((ModOp::New, key, mode));
                     op = ModOp::Add;
                 }
                 _ => {
                     if let Some(e) = ops.iter_mut().find(|(_, k, _)| *k == key) {
                         e.0 = op;
-                        e.2 = one_shot;
+                        e.2 = mode;
                     } else {
-                        ops.push((op, key, one_shot));
+                        ops.push((op, key, mode));
                     }
                 }
             }
@@ -2345,24 +2367,27 @@ impl Loader {
         for build in self.keymaps.drain(..) {
             let mut km = build.keymap;
             for (i, ops) in build.mod_ops.iter().enumerate() {
-                // （キー, `!!` 付きか）
-                let mut keys: Vec<(Key, bool)> = match km.parent {
+                // （キー, 働き方）
+                let mut keys: Vec<(Key, ModMode)> = match km.parent {
                     Some(p) => {
                         let parent = &resolved[p.0];
                         parent.mod_keys[i]
                             .iter()
-                            .map(|k| (*k, parent.is_one_shot(BasicMod::ALL[i], *k)))
+                            .map(|k| (*k, parent.mod_mode(BasicMod::ALL[i], *k)))
                             .collect()
                     }
-                    None => self.def_mods[i].iter().map(|k| (*k, false)).collect(),
+                    None => self.def_mods[i]
+                        .iter()
+                        .map(|k| (*k, ModMode::Normal))
+                        .collect(),
                 };
-                for (op, key, one_shot) in ops {
+                for (op, key, mode) in ops {
                     match op {
                         ModOp::New => {
                             keys.clear();
-                            keys.push((*key, *one_shot));
+                            keys.push((*key, *mode));
                         }
-                        ModOp::Add => keys.push((*key, *one_shot)),
+                        ModOp::Add => keys.push((*key, *mode)),
                         ModOp::Sub => {
                             if let Some(pos) = keys.iter().position(|(k, _)| k == key) {
                                 keys.remove(pos);
@@ -2370,20 +2395,25 @@ impl Loader {
                         }
                     }
                 }
-                // 重なったキーは最初の位置に、後に書いた `!!` の有無で残す
-                let mut dedup: Vec<(Key, bool)> = Vec::with_capacity(keys.len());
-                for (k, one_shot) in keys {
+                // 重なったキーは最初の位置に、後に書いた働き方で残す
+                let mut dedup: Vec<(Key, ModMode)> = Vec::with_capacity(keys.len());
+                for (k, mode) in keys {
                     match dedup.iter_mut().find(|(d, _)| *d == k) {
-                        Some(d) => d.1 = one_shot,
-                        None => dedup.push((k, one_shot)),
+                        Some(d) => d.1 = mode,
+                        None => dedup.push((k, mode)),
                     }
                 }
                 km.mod_keys[i] = dedup.iter().map(|(k, _)| *k).collect();
-                km.one_shot_keys[i] = dedup.iter().filter(|(_, o)| *o).map(|(k, _)| *k).collect();
+                km.special_mod_keys[i] = dedup
+                    .iter()
+                    .filter(|(_, mode)| *mode != ModMode::Normal)
+                    .copied()
+                    .collect();
             }
             resolved.push(km);
         }
         let mut config = Config::new(resolved);
+        config.one_shot_repeatable_delay = self.one_shot_repeatable_delay;
         for (i, keys) in self.def_mods.iter().enumerate() {
             config.def_mod(BasicMod::ALL[i], keys.iter().copied());
         }
@@ -2816,13 +2846,40 @@ mod tests {
     }
 
     #[test]
-    fn single_bang_modifier_is_not_supported() {
-        assert!(load_err("mod alt = !LAlt").message.contains("未対応"));
+    fn single_and_triple_bang_mark_the_mode_of_a_modifier_key() {
+        let c = load_ok(
+            "mod alt = !LAlt\nmod shift += !!!E0RShift\nkeymap Child : Global\n mod alt += !!LAlt",
+        );
+        let g = &c.keymaps[0];
+        assert_eq!(g.mod_mode(BasicMod::Alt, LALT), ModMode::True);
+        assert_eq!(
+            g.mod_mode(BasicMod::Shift, E0RSHIFT),
+            ModMode::OneShotRepeatable
+        );
+        assert_eq!(g.mod_mode(BasicMod::Shift, LSHIFT), ModMode::Normal);
+        // 子は引き継ぎ、書き直せば子の書き方になる
+        let child = &c.keymaps[1];
+        assert_eq!(
+            child.mod_mode(BasicMod::Shift, E0RSHIFT),
+            ModMode::OneShotRepeatable
+        );
+        assert_eq!(child.mod_mode(BasicMod::Alt, LALT), ModMode::OneShot);
+        assert_eq!(child.mod_keys[BasicMod::Alt.index()], vec![LALT]);
     }
 
     #[test]
-    fn triple_bang_modifier_is_not_supported() {
-        assert!(load_err("mod alt = !!!LAlt").message.contains("未対応"));
+    fn a_bang_without_a_key_name_is_an_error() {
+        assert!(load_err("mod alt = !!!").message.contains("キー名"));
+    }
+
+    #[test]
+    fn delay_of_triple_bang_is_read() {
+        assert_eq!(load_ok("key A = B").one_shot_repeatable_delay, 0);
+        assert_eq!(
+            load_ok("def option delay-of !!! = 3").one_shot_repeatable_delay,
+            3
+        );
+        assert!(load_err("def option delay-of = 3").message.contains("!!!"));
     }
 
     #[test]
@@ -2920,7 +2977,7 @@ keymap Sub : Global"
                     keymap: KeymapId(0),
                     modifier: BasicMod::Alt,
                     op: ModAssign::Add,
-                    keys: vec![(SPACE, true)],
+                    keys: vec![(SPACE, ModMode::OneShot)],
                 }
             )
         );

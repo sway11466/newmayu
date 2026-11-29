@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::lexer::{Token, tokenize};
 use crate::config::parser::{Lhs, ModAssign, StmtKind, Trace};
-use crate::model::{Action, BasicMod, Config, EdgeSpec, Key, KeymapId};
+use crate::model::{Action, BasicMod, Config, EdgeSpec, Key, KeymapId, ModMode};
 use crate::srcedit;
 
 /// 表を作る元。
@@ -647,7 +647,7 @@ fn paired_mod(doc: Doc, row: &Row) -> Option<usize> {
                 keymap: *keymap,
                 modifier: m,
                 op: ModAssign::Add,
-                keys: vec![(from, false)],
+                keys: vec![(from, ModMode::Normal)],
             }
     })
 }

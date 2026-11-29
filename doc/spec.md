@@ -25,7 +25,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `def alias 別名 = キー名` | キーの別名。既存のキー名と同じなら別名が勝つ | ○ | |
 | `def subst キー = キー…` | キーマップで変換する前に入力キーを置き換える。右側は先頭のキーだけが効く | ○ | |
 | `def option KL- = enable` | フォーカス移動時に IME を on/off して、カナロックの状態を正しく取る | × | |
-| `def option delay-of !!! = N` | `!!!` のキーリピートが始まるまで無視するリピート回数 | × | `!!!` 自体が未対応 |
+| `def option delay-of !!! = N` | `!!!` のキーリピートが始まるまで無視するリピート回数 | ○ | |
 | `def option sts4mayu = enable` / `cts4mayu` | タッチパッドの `T-` `TS-` 修飾を有効にする（別 DLL が要る） | × | |
 | `def option mouse-event = true` | yamy 固有。マウス操作を E1- の擬似スキャンコード（Drag E1-0x00、LButton E1-0x01、RButton 0x02、MButton 0x03、WheelForward 0x04、WheelBackward 0x05、XButton1 0x06、XButton2 0x07、TiltRight 0x08、TiltLeft 0x09）のキーとして割り付けられるようにする | × | |
 | `def option drag-threshold = N` | yamy 固有。Drag 擬似イベントが起きるまでの移動量（ピクセル）。0 か未指定なら Drag は起きない | × | |
@@ -36,7 +36,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `key 修飾キー… = 動作…` | 割付。左側は複数のキーを並べられる（同じ動作を割り付ける） | ○ | |
 | `key 修飾… =` | 既定修飾の変更（`key *IC- =` でこれ以降の `IC-` を dontcare にする）。複数変えるときは 1 行に書く | ○ | |
 | `event prefixed \| before-key-down \| after-key-up = 動作…` | イベントが起きたときの動作。キーマップごとで、親のものは見ない | ○ | |
-| `mod モディファイヤ (=\|+=\|-=) [!\|!!\|!!!]キー名…` | キーマップごとにモディファイヤキーを変える。親から引き継ぐ。名前は shift / alt / control / windows / mod0〜mod9 | △ | `!!`（One Shot、SandS）は対応。`!`（真のモディファイヤ）`!!!`（One Shot＋リピート）は未対応 |
+| `mod モディファイヤ (=\|+=\|-=) [!\|!!\|!!!]キー名…` | キーマップごとにモディファイヤキーを変える。親から引き継ぐ。名前は shift / alt / control / windows / mod0〜mod9 | ○ | |
 | `mod !モディファイヤ` / `mod !!モディファイヤ` | そのモディファイヤに割り当てた全キーを真 / One Shot にする | × | |
 | `keyseq $名前 = 動作…` | 動作列に名前を付ける。使う側で展開される | ○ | |
 

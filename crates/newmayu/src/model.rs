@@ -992,11 +992,24 @@ pub struct Assignment {
     pub text: String,
 }
 
+/// 修飾キーの働き方（yamy の `Keymap::AssignMode`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModMode {
+    /// 何も付けない: 修飾キーとして働き、そのキー自身の割付・既定動作も出す。
+    Normal,
+    /// `!`: 真のモディファイヤ。修飾としてだけ働き、そのキー自身は何も出さない。
+    True,
+    /// `!!`: One Shot。押している間は修飾で、他のキーを押さずに離すとそのキーを出す。
+    OneShot,
+    /// `!!!`: キーリピートする One Shot。押し続けると、そのキーを繰り返し出す。
+    OneShotRepeatable,
+}
+
 /// `keymap 名 : 親` / `window 名 /re/ : 親` の 1 つ。
 ///
 /// `mod_keys` は読み込み時に親から継承・加減算を済ませた結果（yamy の `Keymap::adjustModifier`）。
-/// エンジンは現在のキーマップの `mod_keys` だけを見る。`one_shot_keys` は `mod_keys` のうち
-/// `!!` を付けたもの（yamy の `AM_oneShot`）。
+/// エンジンは現在のキーマップの `mod_keys` だけを見る。`special_mod_keys` は `mod_keys` のうち
+/// `!` `!!` `!!!` を付けたものと、その働き方。
 ///
 /// `window` が `Some` のキーマップは、前景窓が条件に合うとき自動で選ばれる。
 /// `None` のキーマップ（`keymap`）は親や `&Prefix` 経由でしか使われない。
@@ -1008,7 +1021,7 @@ pub struct Keymap {
     pub window: Option<WindowMatch>,
     pub default_actions: Vec<Action>,
     pub mod_keys: [Vec<Key>; BasicMod::ALL.len()],
-    pub one_shot_keys: [Vec<Key>; BasicMod::ALL.len()],
+    pub special_mod_keys: [Vec<(Key, ModMode)>; BasicMod::ALL.len()],
     pub assignments: Vec<Assignment>,
     /// `event 名 = 動作…`。
     pub events: [Option<Vec<Action>>; EventKind::ALL.len()],
@@ -1027,7 +1040,7 @@ impl Keymap {
             window: None,
             default_actions: vec![Action::KeymapParent],
             mod_keys: Default::default(),
-            one_shot_keys: Default::default(),
+            special_mod_keys: Default::default(),
             assignments: Vec::new(),
             events: Default::default(),
             default_text: "&KeymapParent ".to_string(),
@@ -1055,10 +1068,16 @@ impl Keymap {
 
     /// `mod win = !!LWin`
     pub fn add_one_shot_mod_key(&mut self, m: BasicMod, key: Key) {
+        self.add_mod_key_as(m, key, ModMode::OneShot);
+    }
+
+    /// `mod shift += !A` など。働き方を付けて修飾キーにする。
+    pub fn add_mod_key_as(&mut self, m: BasicMod, key: Key, mode: ModMode) {
         self.add_mod_key(m, key);
-        let keys = &mut self.one_shot_keys[m.index()];
-        if !keys.contains(&key) {
-            keys.push(key);
+        let keys = &mut self.special_mod_keys[m.index()];
+        keys.retain(|(k, _)| *k != key);
+        if mode != ModMode::Normal {
+            keys.push((key, mode));
         }
     }
 
@@ -1133,7 +1152,15 @@ impl Keymap {
 
     /// このキーが修飾 `m` の `!!` 付きの修飾キーか。
     pub fn is_one_shot(&self, m: BasicMod, key: Key) -> bool {
-        self.one_shot_keys[m.index()].contains(&key)
+        self.mod_mode(m, key) == ModMode::OneShot
+    }
+
+    /// 修飾 `m` の修飾キー `key` の働き方。
+    pub fn mod_mode(&self, m: BasicMod, key: Key) -> ModMode {
+        self.special_mod_keys[m.index()]
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(ModMode::Normal, |(_, mode)| *mode)
     }
 
     /// このキーマップ内だけで割付を探す（親は見ない。yamy の `Keymap::searchAssignment`）。
@@ -1164,6 +1191,8 @@ pub struct Config {
     pub sync: Option<Key>,
     /// `def subst`。キーマップに関係なく全体で 1 つ。照合する順（後に書いたものが先）に並ぶ。
     pub substs: Vec<Subst>,
+    /// `def option delay-of !!! = N`。`!!!` のキーが出はじめるまでに無視するキーリピートの回数。
+    pub one_shot_repeatable_delay: u32,
     /// `def key` の最初の名前（yamy の `Key::getName`）。`&DescribeBindings` で使う。
     pub key_names: Vec<(Key, String)>,
     /// `def key` と `def alias` の名前の全部（小文字）。画面で打ったキー名を引くのに使う。
@@ -1178,6 +1207,7 @@ impl Config {
             def_mods: Default::default(),
             sync: None,
             substs: Vec::new(),
+            one_shot_repeatable_delay: 0,
             key_names: Vec::new(),
             names: Vec::new(),
         }
