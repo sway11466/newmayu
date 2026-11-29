@@ -776,6 +776,9 @@ pub enum ToWindow {
     Main,
     /// `ToOverlappedWindow`: 子窓でなくなるまでたどった窓。
     Overlapped,
+    /// 2 以上の数 N: N 代上の親。途中で親が無くなれば送らない。
+    /// （0 は `Itself`、1 は `Parent`、-1 は `Overlapped`、-2 は `Main` として持つ）
+    Ancestor(i32),
 }
 
 /// 窓の関数の対象（yamy の `TargetWindowType`）。

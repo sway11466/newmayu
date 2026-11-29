@@ -110,6 +110,7 @@
 - 引数の `$Clipboard` / `$WindowClassName` / `$WindowTitleName`：`key A = &ShellExecute("open", $Clipboard,,, ShowNormal)` で、クリップボードの URL がブラウザで開く。`key B = &ClipboardCopy($WindowClassName)` / `($WindowTitleName)` で、フォーカス窓のクラス名・タイトルがクリップボードに入る。
 - &SetForegroundWindow：メモ帳を開いて別の窓を前面にし、`key A = &SetForegroundWindow(/Notepad/)` の A を押すと、メモ帳が前面に来る。合う窓が無ければ何も起きない。
 - &WindowMonitor / &WindowMonitorTo：モニタを 2 台つなぎ、`key A = &WindowMonitorTo(current, 1)` の A を押すと、窓が隣のモニタの同じ位置へ移る。移した先ではみ出すなら収まる位置へ寄る。`(current, 1, true, true)` なら、収まらない大きさの窓が縮む。
+- &PostMessage の宛先の数指定：`&PostMessage(2, 0x0010, 0, 0)` のように宛先を数で書くと、フォーカス窓からその数だけ上の親の窓にメッセージが届く（0x0010 は窓を閉じるメッセージ）。
 
 ## parking lot
 

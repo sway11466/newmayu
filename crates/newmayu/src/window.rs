@@ -255,6 +255,15 @@ impl WindowOps {
                         }
                     },
                     ToWindow::Overlapped => hwnd = toplevel(hwnd, false).0.unwrap_or_default(),
+                    ToWindow::Ancestor(n) => {
+                        for _ in 0..n {
+                            if hwnd.0.is_null() {
+                                break;
+                            }
+                            // SAFETY: 有効な窓ハンドル（親が無ければ NULL）。
+                            hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
+                        }
+                    }
                 }
                 if !hwnd.0.is_null() {
                     // SAFETY: 有効な窓ハンドル。値は設定ファイルの指定どおり。

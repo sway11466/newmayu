@@ -211,12 +211,14 @@ fn gravity(g: Gravity) -> &'static str {
     }
 }
 
-fn to_window(t: ToWindow) -> &'static str {
+/// yamy と同じく、名前のある宛先は名前で、それ以外は数で書く。
+fn to_window(t: ToWindow) -> String {
     match t {
-        ToWindow::Overlapped => "toOverlappedWindow",
-        ToWindow::Main => "toMainWindow",
-        ToWindow::Itself => "toItself",
-        ToWindow::Parent => "toParentWindow",
+        ToWindow::Overlapped => "toOverlappedWindow".to_string(),
+        ToWindow::Main => "toMainWindow".to_string(),
+        ToWindow::Itself => "toItself".to_string(),
+        ToWindow::Parent => "toParentWindow".to_string(),
+        ToWindow::Ancestor(n) => n.to_string(),
     }
 }
 
@@ -350,7 +352,7 @@ fn func_text(f: Func) -> String {
         } => func(
             "PostMessage",
             &[
-                to_window(to).to_string(),
+                to_window(to),
                 message.to_string(),
                 wparam.to_string(),
                 lparam.to_string(),
@@ -1056,6 +1058,7 @@ mod tests {
             post_to(ToWindow::Overlapped),
             "&PostMessage(toOverlappedWindow, 16, 0, 0) "
         );
+        assert_eq!(post_to(ToWindow::Ancestor(3)), "&PostMessage(3, 16, 0, 0) ");
     }
 
     fn dialog(show: ShowCommand) -> String {

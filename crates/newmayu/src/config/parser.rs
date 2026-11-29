@@ -315,6 +315,21 @@ impl Args<'_> {
                 i + 1
             ));
         };
+        // 数でも書ける（yamy の load_ARGUMENT(ToWindowType)）。-2 より小さい数は読めない
+        if let Token::Number(v, src) = t {
+            return match *v {
+                -2 => Ok(ToWindow::Main),
+                -1 => Ok(ToWindow::Overlapped),
+                0 => Ok(ToWindow::Itself),
+                1 => Ok(ToWindow::Parent),
+                v => match i32::try_from(v) {
+                    Ok(n) if n > 1 => Ok(ToWindow::Ancestor(n)),
+                    _ => self
+                        .loader
+                        .err(format!("`&{}`: 宛先の数は -2 以上: `{src}`", self.fname)),
+                },
+            };
+        }
         let name = self.loader.name_of(t)?;
         Ok(match lower(&name).as_str() {
             "toitself" => ToWindow::Itself,
@@ -323,7 +338,7 @@ impl Args<'_> {
             "tooverlappedwindow" => ToWindow::Overlapped,
             _ => {
                 return self.loader.err(format!(
-                    "`&{}`: 宛先は ToItself / ToParentWindow / ToMainWindow / ToOverlappedWindow: `{name}`",
+                    "`&{}`: 宛先は ToItself / ToParentWindow / ToMainWindow / ToOverlappedWindow か数: `{name}`",
                     self.fname
                 ));
             }
@@ -4282,6 +4297,42 @@ key A = &Prefix(Sub, yes)"
                 wparam: 41525,
                 lparam: -1
             })]
+        );
+    }
+
+    #[test]
+    fn post_message_target_can_be_a_number() {
+        let c = load_ok(concat!(
+            "key A = &PostMessage(3, 16, 0, 0) &PostMessage(2, 16, 0, 0) &PostMessage(1, 16, 0, 0) \\\n",
+            "        &PostMessage(0, 16, 0, 0) &PostMessage(-1, 16, 0, 0) &PostMessage(-2, 16, 0, 0)\n",
+        ));
+        let to = |to| {
+            Action::Func(Func::PostMessage {
+                to,
+                message: 16,
+                wparam: 0,
+                lparam: 0,
+            })
+        };
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                to(ToWindow::Ancestor(3)),
+                to(ToWindow::Ancestor(2)),
+                to(ToWindow::Parent),
+                to(ToWindow::Itself),
+                to(ToWindow::Overlapped),
+                to(ToWindow::Main),
+            ]
+        );
+    }
+
+    #[test]
+    fn post_message_target_below_minus_two_is_an_error() {
+        assert!(
+            load_err("key A = &PostMessage(-3, 16, 0, 0)")
+                .message
+                .contains("-2 以上")
         );
     }
 
