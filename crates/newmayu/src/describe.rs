@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, KeymapId, LockMod, LockSpec,
-    ModSpec, ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
+    ModSpec, MonitorFrom, ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
 };
 
 /// yamy の `Modifier::Type` の並び（ビットの位置）。
@@ -301,6 +301,36 @@ fn func_text(f: Func) -> String {
         Func::Recenter => "&Recenter".to_string(),
         Func::SetImeStatus(x) => func("SetImeStatus", &[toggle(x).to_string()]),
         Func::WindowIdentify => "&WindowIdentify".to_string(),
+        Func::WindowMonitor {
+            monitor,
+            adjust_pos,
+            adjust_size,
+        } => func(
+            "WindowMonitor",
+            &[
+                monitor.to_string(),
+                adjust_pos.to_string(),
+                adjust_size.to_string(),
+            ],
+        ),
+        Func::WindowMonitorTo {
+            from,
+            monitor,
+            adjust_pos,
+            adjust_size,
+        } => func(
+            "WindowMonitorTo",
+            &[
+                match from {
+                    MonitorFrom::Primary => "primary",
+                    MonitorFrom::Current => "current",
+                }
+                .to_string(),
+                monitor.to_string(),
+                adjust_pos.to_string(),
+                adjust_size.to_string(),
+            ],
+        ),
         Func::WindowResizeTo {
             width,
             height,
@@ -826,6 +856,23 @@ mod tests {
                 target: Target::Mdi
             }),
             "&WindowResizeTo(640, 0, mdi) "
+        );
+        assert_eq!(
+            f(Func::WindowMonitor {
+                monitor: -1,
+                adjust_pos: true,
+                adjust_size: false
+            }),
+            "&WindowMonitor(-1, true, false) "
+        );
+        assert_eq!(
+            f(Func::WindowMonitorTo {
+                from: MonitorFrom::Current,
+                monitor: 1,
+                adjust_pos: false,
+                adjust_size: true
+            }),
+            "&WindowMonitorTo(current, 1, false, true) "
         );
         assert_eq!(f(Func::WindowSetAlpha(80)), "&WindowSetAlpha(80) ");
         assert_eq!(f(Func::MouseMove { dx: 1, dy: -1 }), "&MouseMove(1, -1) ");

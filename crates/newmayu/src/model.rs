@@ -868,6 +868,21 @@ pub enum Func {
     Recenter,
     /// `&WindowIdentify`: フォーカス窓のクラス名・タイトル・位置と大きさをログに出す。
     WindowIdentify,
+    /// `&WindowMonitor(数 [, 位置を合わせる, 大きさを合わせる])`: `&WindowMonitorTo(primary, …)` と同じ。
+    WindowMonitor {
+        monitor: i32,
+        adjust_pos: bool,
+        adjust_size: bool,
+    },
+    /// `&WindowMonitorTo(基準, 数 [, 位置を合わせる, 大きさを合わせる])`: 基準のモニタから数えて
+    /// `monitor` 番目のモニタへ窓を移す。位置を合わせる（既定 true）なら、はみ出すとき収まる位置へ寄せる。
+    /// 大きさを合わせる（既定 false）は、位置を合わせるときだけ効く。
+    WindowMonitorTo {
+        from: MonitorFrom,
+        monitor: i32,
+        adjust_pos: bool,
+        adjust_size: bool,
+    },
     /// `&WindowResizeTo(幅, 高さ [, 対象])`: 0 はそのまま、負なら作業領域からの差。
     WindowResizeTo {
         width: i32,
@@ -893,6 +908,15 @@ pub enum Func {
     ClipboardDowncaseWord,
     /// `&SetImeStatus([on|off|toggle])`: フォーカス窓の IME をオン・オフする。省略時は toggle。
     SetImeStatus(Toggle),
+}
+
+/// `&WindowMonitorTo` の基準のモニタ（yamy の `WindowMonitorFromType`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorFrom {
+    /// メインのモニタ。
+    Primary,
+    /// 今、窓があるモニタ。
+    Current,
 }
 
 /// オン・オフ・逆にする（yamy の `ToggleType`）。

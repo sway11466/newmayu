@@ -61,8 +61,8 @@ use super::vkeys::vk_by_name;
 use crate::describe;
 use crate::model::{
     Action, BasicMod, Config, EdgeSpec, EventKind, ForegroundMatch, Func, Gravity, HelpText, Key,
-    Keymap, KeymapId, LockMod, LockSpec, ModSpec, ScanCode, ScanPrefix, ShellExecute, ShowCommand,
-    StrArg, Subst, Target, ToWindow, Toggle, WindowMatch, WindowOp,
+    Keymap, KeymapId, LockMod, LockSpec, ModSpec, MonitorFrom, ScanCode, ScanPrefix, ShellExecute,
+    ShowCommand, StrArg, Subst, Target, ToWindow, Toggle, WindowMatch, WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -423,6 +423,44 @@ impl Args<'_> {
                     )),
                 }
             }
+        }
+    }
+
+    /// `true` / `false`（yamy の `BooleanType`）。省略時は `default`。
+    fn boolean(&self, i: usize, default: bool) -> Result<bool> {
+        match self.args.get(i) {
+            None => Ok(default),
+            Some(t) => {
+                let name = self.loader.name_of(t)?;
+                match lower(&name).as_str() {
+                    "true" => Ok(true),
+                    "false" => Ok(false),
+                    _ => self.loader.err(format!(
+                        "`&{}`: {} 番目の引数は true か false: `{name}`",
+                        self.fname,
+                        i + 1
+                    )),
+                }
+            }
+        }
+    }
+
+    fn monitor_from(&self, i: usize) -> Result<MonitorFrom> {
+        let Some(t) = self.args.get(i) else {
+            return self.loader.err(format!(
+                "`&{}`: {} 番目の引数（基準のモニタ）が無い",
+                self.fname,
+                i + 1
+            ));
+        };
+        let name = self.loader.name_of(t)?;
+        match lower(&name).as_str() {
+            "primary" => Ok(MonitorFrom::Primary),
+            "current" => Ok(MonitorFrom::Current),
+            _ => self.loader.err(format!(
+                "`&{}`: 基準のモニタは primary か current: `{name}`",
+                self.fname
+            )),
         }
     }
 
@@ -1718,7 +1756,8 @@ impl Loader {
         let lname = lower(fname);
         // 引数の最大数。知らない名前は None（引数を読まずに返す）
         let max = match lname.as_str() {
-            "windowmove" | "windowresizeto" => 3,
+            "windowmove" | "windowresizeto" | "windowmonitor" => 3,
+            "windowmonitorto" => 4,
             "windowmoveto" => 4,
             "mousemove" => 2,
             "mousewheel" | "setimestatus" => 1,
@@ -1791,6 +1830,17 @@ impl Loader {
             "clipboardupcaseword" => Func::ClipboardUpcaseWord,
             "clipboarddowncaseword" => Func::ClipboardDowncaseWord,
             "setimestatus" => Func::SetImeStatus(a.toggle(0)?),
+            "windowmonitor" => Func::WindowMonitor {
+                monitor: a.int(0)?,
+                adjust_pos: a.boolean(1, true)?,
+                adjust_size: a.boolean(2, false)?,
+            },
+            "windowmonitorto" => Func::WindowMonitorTo {
+                from: a.monitor_from(0)?,
+                monitor: a.int(1)?,
+                adjust_pos: a.boolean(2, true)?,
+                adjust_size: a.boolean(3, false)?,
+            },
             "windowresizeto" => Func::WindowResizeTo {
                 width: a.int(0)?,
                 height: a.int(1)?,
@@ -3039,6 +3089,53 @@ keymap Sub : Global"
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn window_monitor_reads_the_number_and_the_adjust_flags() {
+        let c = load_ok(concat!(
+            "key A = &WindowMonitor(1) &WindowMonitor(-1, false) &WindowMonitor(2, true, TRUE)\n",
+            "key B = &WindowMonitorTo(primary, 1) &WindowMonitorTo(Current, -1, false, true)\n",
+        ));
+        let m = |monitor, adjust_pos, adjust_size| {
+            Action::Func(Func::WindowMonitor {
+                monitor,
+                adjust_pos,
+                adjust_size,
+            })
+        };
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![m(1, true, false), m(-1, false, false), m(2, true, true)]
+        );
+        assert_eq!(
+            only(global(&c), B).actions,
+            vec![
+                Action::Func(Func::WindowMonitorTo {
+                    from: MonitorFrom::Primary,
+                    monitor: 1,
+                    adjust_pos: true,
+                    adjust_size: false,
+                }),
+                Action::Func(Func::WindowMonitorTo {
+                    from: MonitorFrom::Current,
+                    monitor: -1,
+                    adjust_pos: false,
+                    adjust_size: true,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn window_monitor_rejects_bad_arguments() {
+        let err = |src: &str| load_err(src).to_string();
+        assert!(err("key A = &WindowMonitor").contains("&WindowMonitor"));
+        assert!(err("key A = &WindowMonitor(1, yes)").contains("true か false"));
+        assert!(err("key A = &WindowMonitor(1, true, false, true)").contains("&WindowMonitor"));
+        assert!(err("key A = &WindowMonitorTo").contains("&WindowMonitorTo"));
+        assert!(err("key A = &WindowMonitorTo(next, 1)").contains("primary か current"));
+        assert!(err("key A = &WindowMonitorTo(primary)").contains("&WindowMonitorTo"));
     }
 
     #[test]
@@ -4462,9 +4559,9 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn window_monitor_is_not_supported() {
+    fn a_function_that_is_not_supported_is_an_error() {
         assert!(
-            load_err("key A = &WindowMonitor(1)")
+            load_err("key A = &PlugIn(\"a\")")
                 .message
                 .contains("未対応")
         );

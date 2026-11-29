@@ -107,8 +107,8 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&WindowMoveTo(向き, dx, dy [, 対象])` | 向き（C N E W S NE NW SE SW）を基準にして dx, dy | ○ | |
 | `&WindowClingToLeft` / `Right` / `Top` / `Bottom` `([対象])` | 画面の端に寄せる（`&WindowMoveTo(W\|E\|N\|S, 0, 0)`） | ○ | |
 | `&WindowMoveVisibly([対象])` | 画面からはみ出た分を戻す | ○ | |
-| `&WindowMonitor(monitor [, adjust_position, adjust_size])` | 別のモニタへ移す。`&WindowMonitorTo(primary, …)` と同じ | × | |
-| `&WindowMonitorTo(primary\|current, monitor [, adjust_position, adjust_size])` | 基準モニタから数えて monitor 番目のモニタへ移す。はみ出すなら位置（既定 true）と大きさ（既定 false）を合わせる | × | |
+| `&WindowMonitor(monitor [, adjust_position, adjust_size])` | 別のモニタへ移す。`&WindowMonitorTo(primary, …)` と同じ | ○ | |
+| `&WindowMonitorTo(primary\|current, monitor [, adjust_position, adjust_size])` | 基準モニタから数えて monitor 番目のモニタへ移す。はみ出すなら位置（既定 true）と大きさ（既定 false）を合わせる | ○ | 基準の番号に monitor を足した結果が負になるときは、yamy の実装どおり（モニタが 3 台なら、先頭のモニタを基準にした -1 は基準と同じモニタ、-2 が前のモニタ） |
 | `&WindowResizeTo(幅, 高さ [, 対象])` | 大きさを変える。0 はそのまま、負は画面からの差 | ○ | |
 | `&WindowClose([対象])` | 閉じる | ○ | |
 | `&WindowToggleTopMost` | 最前面フラグを切り替える | ○ | |

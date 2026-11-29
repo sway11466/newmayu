@@ -109,6 +109,7 @@
 - &SetImeString：`key A = &SetImeString("日本語")` のような割り当てで、メモ帳などで A を押すと「日本語」が入る。IME がオフのときに押しても入り、IME はオフのまま。管理者権限で動く窓では何も起きず、1 秒ほどでキーが効くように戻る。
 - 引数の `$Clipboard` / `$WindowClassName` / `$WindowTitleName`：`key A = &ShellExecute("open", $Clipboard,,, ShowNormal)` で、クリップボードの URL がブラウザで開く。`key B = &ClipboardCopy($WindowClassName)` / `($WindowTitleName)` で、フォーカス窓のクラス名・タイトルがクリップボードに入る。
 - &SetForegroundWindow：メモ帳を開いて別の窓を前面にし、`key A = &SetForegroundWindow(/Notepad/)` の A を押すと、メモ帳が前面に来る。合う窓が無ければ何も起きない。
+- &WindowMonitor / &WindowMonitorTo：モニタを 2 台つなぎ、`key A = &WindowMonitorTo(current, 1)` の A を押すと、窓が隣のモニタの同じ位置へ移る。移した先ではみ出すなら収まる位置へ寄る。`(current, 1, true, true)` なら、収まらない大きさの窓が縮む。
 
 ## parking lot
 

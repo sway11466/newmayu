@@ -13,6 +13,7 @@ use windows::Win32::Foundation::{
     COLORREF, CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HGLOBAL, HWND, LPARAM,
     POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN,
     RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, ScreenToClient,
@@ -36,6 +37,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
     SPI_GETFOREGROUNDLOCKTIMEOUT, SPI_SETFOREGROUNDLOCKTIMEOUT,
@@ -56,7 +58,8 @@ use windows::core::{BOOL, PCWSTR};
 
 use crate::engine::Output;
 use crate::model::{
-    ForegroundMatch, Func, Gravity, ShellExecute, ShowCommand, Target, ToWindow, Toggle, WindowOp,
+    ForegroundMatch, Func, Gravity, MonitorFrom, ShellExecute, ShowCommand, Target, ToWindow,
+    Toggle, WindowOp,
 };
 
 /// `&WindowVMaximize` / `&WindowHMaximize` で覚えた元の位置（yamy の `WindowPosition`）。
@@ -190,6 +193,23 @@ impl WindowOps {
             Func::Recenter => recenter(focus),
             Func::SetImeStatus(toggle) => set_ime_status(focus, toggle),
             Func::WindowIdentify => crate::investigate::window_identify(focus),
+            Func::WindowMonitor {
+                monitor,
+                adjust_pos,
+                adjust_size,
+            } => window_monitor_to(
+                focus,
+                MonitorFrom::Primary,
+                monitor,
+                adjust_pos,
+                adjust_size,
+            ),
+            Func::WindowMonitorTo {
+                from,
+                monitor,
+                adjust_pos,
+                adjust_size,
+            } => window_monitor_to(focus, from, monitor, adjust_pos, adjust_size),
             Func::WindowResizeTo {
                 width: w,
                 height: h,
@@ -526,6 +546,133 @@ fn resized_to(rc: &RECT, area: &RECT, w: i32, h: i32) -> (i32, i32) {
         h => h,
     };
     (w, h)
+}
+
+/// `&WindowMonitorTo`: 窓を別のモニタへ移す（yamy の funcWindowMonitorTo）。
+fn window_monitor_to(
+    focus: HWND,
+    from: MonitorFrom,
+    monitor: i32,
+    adjust_pos: bool,
+    adjust_size: bool,
+) {
+    let Some(hwnd) = toplevel(focus, false).0 else {
+        return;
+    };
+    struct Monitors {
+        current: HMONITOR,
+        work: Vec<RECT>,
+        primary_idx: Option<usize>,
+        current_idx: Option<usize>,
+    }
+    unsafe extern "system" fn each(hmon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: data は下の EnumDisplayMonitors に渡した Monitors で、列挙の間生きている。
+        let m = unsafe { &mut *(data.0 as *mut Monitors) };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: mi は書き込み先。
+        let _ = unsafe { GetMonitorInfoW(hmon, &mut mi) };
+        m.work.push(mi.rcWork);
+        if mi.dwFlags & MONITORINFOF_PRIMARY != 0 {
+            m.primary_idx = Some(m.work.len() - 1);
+        }
+        if hmon == m.current {
+            m.current_idx = Some(m.work.len() - 1);
+        }
+        BOOL::from(true)
+    }
+    let mut m = Monitors {
+        // SAFETY: 有効な窓ハンドル。
+        current: unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) },
+        work: Vec::new(),
+        primary_idx: None,
+        current_idx: None,
+    };
+    // SAFETY: m はこの呼び出しの間生きている。
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(each),
+            LPARAM(&mut m as *mut Monitors as isize),
+        )
+    };
+    let (Some(primary), Some(current)) = (m.primary_idx, m.current_idx) else {
+        return;
+    };
+    let base = match from {
+        MonitorFrom::Primary => primary,
+        MonitorFrom::Current => current,
+    };
+    let target = monitor_index(base, monitor, m.work.len());
+    if target == current {
+        return;
+    }
+    let mut rc = RECT::default();
+    // SAFETY: 有効な窓ハンドル。rc は書き込み先。
+    let _ = unsafe { GetWindowRect(hwnd, &mut rc) };
+    let (x, y, w, h) = monitor_moved(&rc, &m.work[current], &m.work[target], adjust_pos);
+    if adjust_pos && adjust_size {
+        // SAFETY: 有効な窓ハンドル。
+        if unsafe { IsZoomed(hwnd) }.as_bool() {
+            sys_command(hwnd, SC_RESTORE);
+        }
+        // SAFETY: 有効な窓ハンドル。非同期で位置と大きさを変える。
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+            )
+        };
+    } else {
+        async_move(hwnd, x, y);
+    }
+}
+
+/// `&WindowMonitorTo` の移す先のモニタの番号。yamy の `(基準 + 数) % 台数` と同じく、
+/// 足した結果が負のときは 64 ビットの符号なしの数として割る（3 台で基準 0 の -1 は 0 になる）。
+fn monitor_index(base: usize, monitor: i32, count: usize) -> usize {
+    let sum = (base as i32).wrapping_add(monitor);
+    (sum as i64 as u64 % count as u64) as usize
+}
+
+/// `&WindowMonitorTo` で移した後の位置と大きさ。今のモニタの作業領域の左上からのずれを保ち、
+/// `adjust_pos` なら移す先の作業領域に収まるよう寄せる・縮める（yamy の funcWindowMonitorTo）。
+fn monitor_moved(rc: &RECT, cur: &RECT, target: &RECT, adjust_pos: bool) -> (i32, i32, i32, i32) {
+    let mut x = target.left + (rc.left - cur.left);
+    let mut y = target.top + (rc.top - cur.top);
+    let mut w = width(rc);
+    let mut h = height(rc);
+    if adjust_pos {
+        if x + w > target.right {
+            x = target.right - w;
+        }
+        if x < target.left {
+            x = target.left;
+        }
+        if w > width(target) {
+            x = target.left;
+            w = width(target);
+        }
+        if y + h > target.bottom {
+            y = target.bottom - h;
+        }
+        if y < target.top {
+            y = target.top;
+        }
+        if h > height(target) {
+            y = target.top;
+            h = height(target);
+        }
+    }
+    (x, y, w, h)
 }
 
 /// 縦／横最大化をした後の状態。`prev` は覚えている状態（覚えていなければ `None`）。
@@ -1050,6 +1197,59 @@ mod tests {
     const AREA: RECT = rect(10, 20, 1010, 820);
     /// 幅 300・高さ 300 の窓。
     const WINDOW: RECT = rect(100, 200, 400, 500);
+
+    #[test]
+    fn monitor_index_counts_from_the_base_and_wraps() {
+        assert_eq!(monitor_index(0, 0, 2), 0);
+        assert_eq!(monitor_index(0, 1, 2), 1);
+        assert_eq!(monitor_index(1, 1, 2), 0);
+        assert_eq!(monitor_index(1, -1, 3), 0);
+        assert_eq!(monitor_index(0, 5, 3), 2);
+    }
+
+    #[test]
+    fn monitor_index_divides_a_negative_sum_as_unsigned() {
+        // yamy の実装どおり。2 台・4 台では「前のモニタ」になる
+        assert_eq!(monitor_index(0, -1, 2), 1);
+        assert_eq!(monitor_index(0, -1, 4), 3);
+        // 3 台では -1 が基準と同じモニタ、-2 が前のモニタになる
+        assert_eq!(monitor_index(0, -1, 3), 0);
+        assert_eq!(monitor_index(0, -2, 3), 2);
+    }
+
+    #[test]
+    fn monitor_moved_keeps_the_offset_from_the_work_area() {
+        let cur = rect(0, 0, 1920, 1040);
+        let target = rect(1920, 0, 3840, 1040);
+        let rc = rect(100, 50, 900, 650);
+        assert_eq!(
+            monitor_moved(&rc, &cur, &target, true),
+            (2020, 50, 800, 600)
+        );
+    }
+
+    #[test]
+    fn monitor_moved_fits_the_window_into_the_target_when_adjusting() {
+        let cur = rect(0, 0, 1920, 1040);
+        let target = rect(1920, 0, 2944, 728);
+        // 右下にはみ出すなら寄せる
+        let rc = rect(1000, 500, 1800, 1000);
+        assert_eq!(
+            monitor_moved(&rc, &cur, &target, true),
+            (2144, 228, 800, 500)
+        );
+        // 合わせないなら、ずれを保ったまま
+        assert_eq!(
+            monitor_moved(&rc, &cur, &target, false),
+            (2920, 500, 800, 500)
+        );
+        // 作業領域より大きければ左上に付けて縮める
+        let rc = rect(0, 0, 1920, 1040);
+        assert_eq!(
+            monitor_moved(&rc, &cur, &target, true),
+            (1920, 0, 1024, 728)
+        );
+    }
 
     #[test]
     fn move_adds_the_offset_to_the_position() {
