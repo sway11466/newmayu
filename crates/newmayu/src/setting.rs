@@ -73,8 +73,13 @@ pub fn menu_name(raw: &str) -> Option<&str> {
 /// 起動時・再読込で何を読むか（yamy の `SettingLoader::getFilename`）。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Lookup {
-    /// このファイルを、このシンボルを `define` 済みにして読む。
-    Load { path: PathBuf, symbols: Vec<String> },
+    /// このファイルを、このシンボルを `define` 済みにして読む。`in_setting` は、`path` が
+    /// 設定に書いてあるパスか（設定のパスが空で、exe のフォルダの `.mayu` なら `false`）。
+    Load {
+        path: PathBuf,
+        in_setting: bool,
+        symbols: Vec<String>,
+    },
     /// 選択中の設定のファイルが読めない。
     Unreadable(PathBuf),
     /// 選択中の設定が無く、exe のフォルダに `.mayu` も無い。yamy は設定ダイアログを出す。
@@ -86,13 +91,18 @@ pub fn lookup(selected: Option<&str>, exe_dir: &Path, readable: impl Fn(&Path) -
     let home = exe_dir.join(".mayu");
     if let Some(entry) = selected.and_then(Entry::parse) {
         let symbols = entry.symbol_names();
-        let path = if entry.path.is_empty() {
-            home
-        } else {
+        let in_setting = !entry.path.is_empty();
+        let path = if in_setting {
             PathBuf::from(&entry.path)
+        } else {
+            home
         };
         return if readable(&path) {
-            Lookup::Load { path, symbols }
+            Lookup::Load {
+                path,
+                in_setting,
+                symbols,
+            }
         } else {
             Lookup::Unreadable(path)
         };
@@ -100,6 +110,7 @@ pub fn lookup(selected: Option<&str>, exe_dir: &Path, readable: impl Fn(&Path) -
     if readable(&home) {
         Lookup::Load {
             path: home,
+            in_setting: false,
             symbols: Vec::new(),
         }
     } else {
@@ -318,6 +329,7 @@ mod tests {
             lookup(Some("a;C:\\x.mayu;-DA"), dir, all),
             Lookup::Load {
                 path: PathBuf::from("C:\\x.mayu"),
+                in_setting: true,
                 symbols: vec!["A".to_string()]
             }
         );
@@ -326,6 +338,7 @@ mod tests {
             lookup(Some("a;;"), dir, all),
             Lookup::Load {
                 path: home.clone(),
+                in_setting: false,
                 symbols: vec![]
             }
         );
@@ -339,6 +352,7 @@ mod tests {
             lookup(None, dir, all),
             Lookup::Load {
                 path: home,
+                in_setting: false,
                 symbols: vec![]
             }
         );

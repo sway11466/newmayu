@@ -91,14 +91,16 @@ fn post(msg: u32) {
 static SOURCE: Mutex<Option<Arc<Source>>> = Mutex::new(None);
 
 /// 読み込んだ設定を知らせる。窓が出ていれば絵と表を作り直す。どのスレッドからでも呼べる。
-/// `root` は最初に読んだ `.mayu`（読めていなければ空）、`symbols` は `define` 済みのシンボル。
-pub fn set_config(config: &Config, root: &Path, symbols: &[String]) {
+/// `root` は最初に読んだ `.mayu`（読めていなければ空）、`root_in_setting` はそれが設定に
+/// 書いてあるパスか、`symbols` は `define` 済みのシンボル。
+pub fn set_config(config: &Config, root: &Path, root_in_setting: bool, symbols: &[String]) {
     if let Ok(mut c) = CONFIG.lock() {
         *c = Some(Arc::new(config.clone()));
     }
     if let Ok(mut s) = SOURCE.lock() {
         *s = Some(Arc::new(Source {
             root: root.to_path_buf(),
+            root_in_setting,
             symbols: symbols.to_vec(),
         }));
     }
@@ -978,29 +980,35 @@ fn send(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
 }
 
 /// 描き直す。入替先を選んでいる間は、絵のほかの部品を押せなくする（灰色になる）。
+/// 方式の欄だけは、入替先を選んでいる間も変えられる（書いている間は押せない）。
 fn invalidate(hwnd: HWND) {
-    if let Some((parts, choosing)) = with_view(|v| {
+    if let Some((parts, method, choosing, busy)) = with_view(|v| {
         (
             [
                 v.tabs,
                 v.combo,
-                v.method,
                 v.kbd,
                 v.buttons[APP_BUTTON],
                 v.chk_nav,
                 v.chk_numpad,
             ],
-            v.pending.is_some() || v.busy,
+            v.method,
+            v.pending.is_some(),
+            v.busy,
         )
     }) {
-        for part in parts {
+        let set = |part: HWND, off: bool| {
             // SAFETY: このスレッドで作った部品。
             unsafe {
-                if IsWindowEnabled(part).as_bool() == choosing {
-                    let _ = EnableWindow(part, !choosing);
+                if IsWindowEnabled(part).as_bool() == off {
+                    let _ = EnableWindow(part, !off);
                 }
             }
+        };
+        for part in parts {
+            set(part, choosing || busy);
         }
+        set(method, busy);
     }
     // SAFETY: このスレッドの窓。
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };

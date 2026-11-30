@@ -196,17 +196,17 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
 }
 
 /// 設定を読む（yamy の `load`）。読むたびに `yamy.ini` を見直す。
-/// 読んだ `.mayu` のパスと、`define` 済みにしたシンボルも返す。
+/// 読んだ `.mayu` のパス、それが設定に書いてあるパスか、`define` 済みにしたシンボルも返す。
 ///
 /// 選択中の設定も exe のフォルダの `.mayu` も無ければ、yamy と同じく設定ダイアログを出し、
 /// OK ならもう一度探す。
 fn load_config(
     symbols: &[String],
     test_mayu: Option<&Path>,
-) -> Result<(Config, PathBuf, Vec<String>), String> {
+) -> Result<(Config, PathBuf, bool, Vec<String>), String> {
     if let Some(p) = test_mayu {
-        return parser::load(p, symbols)
-            .map(|c| (c, p.to_path_buf(), symbols.to_vec()))
+        return parser::load(p, true, symbols)
+            .map(|c| (c, p.to_path_buf(), true, symbols.to_vec()))
             .map_err(|e| e.to_string());
     }
     let ini = Ini::beside_exe()?;
@@ -215,10 +215,14 @@ fn load_config(
         match setting::lookup(ini.selected().as_deref(), &dir, |p| {
             std::fs::File::open(p).is_ok()
         }) {
-            Lookup::Load { path, symbols: own } => {
+            Lookup::Load {
+                path,
+                in_setting,
+                symbols: own,
+            } => {
                 let all: Vec<String> = symbols.iter().cloned().chain(own).collect();
-                return parser::load(&path, &all)
-                    .map(|c| (c, path, all))
+                return parser::load(&path, in_setting, &all)
+                    .map(|c| (c, path, in_setting, all))
                     .map_err(|e| e.to_string());
             }
             Lookup::Unreadable(p) => {
@@ -240,9 +244,9 @@ fn load_config(
 /// 設定を読み直し、通ればエンジンを作り直す。通らなければ今のまま。
 fn reload(tx: &Sender<Event>, symbols: &[String], test_mayu: Option<&Path>) {
     match load_config(symbols, test_mayu) {
-        Ok((c, path, all)) => {
+        Ok((c, path, in_setting, all)) => {
             log!("再読込: {}", path.display());
-            keyboard::set_config(&c, &path, &all);
+            keyboard::set_config(&c, &path, in_setting, &all);
             let _ = tx.send(Event::Reload(Box::new(c)));
             LOADED.store(true, Ordering::Relaxed);
         }
@@ -641,10 +645,11 @@ fn main() -> ExitCode {
     if let Err(e) = Ini::beside_exe().and_then(log_dialog::create) {
         return fatal(&e);
     }
-    // キーの割り当ての画面が読み直す、最初に読んだ `.mayu` とシンボル。読めなければ空
-    let mut source = (PathBuf::new(), Vec::new());
+    // キーの割り当ての画面が読み直す、最初に読んだ `.mayu`、それが設定に書いてあるパスか、
+    // シンボル。読めなければ空
+    let mut source = (PathBuf::new(), false, Vec::new());
     let config = match load_config(&args.symbols, args.test_mayu.as_deref()) {
-        Ok((config, path, all)) => {
+        Ok((config, path, in_setting, all)) => {
             log!(
                 "{}: キーマップ {} 個、割付 {} 件",
                 path.display(),
@@ -656,7 +661,7 @@ fn main() -> ExitCode {
                     .sum::<usize>()
             );
             LOADED.store(true, Ordering::Relaxed);
-            source = (path, all);
+            source = (path, in_setting, all);
             config
         }
         Err(e) => {
@@ -672,7 +677,7 @@ fn main() -> ExitCode {
         }
     };
 
-    keyboard::set_config(&config, &source.0, &source.1);
+    keyboard::set_config(&config, &source.0, source.1, &source.2);
 
     let (tx, rx) = channel::<Event>();
     TX.set(tx.clone()).expect("TX は一度だけ設定する");

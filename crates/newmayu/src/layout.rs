@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn jis109_keys_are_all_defined_in_109_mayu() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../installer/files/109.mayu");
-        let config = load(&path, &[]).unwrap();
+        let config = load(&path, true, &[]).unwrap();
         let l = jis109();
 
         let undefined: Vec<&str> = l

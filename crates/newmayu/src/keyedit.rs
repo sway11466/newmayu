@@ -53,6 +53,8 @@ use crate::ui;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     pub root: PathBuf,
+    /// `root` が設定に書いてあるパスか（`include` を探す場所が変わる。`parser::load`）。
+    pub root_in_setting: bool,
     pub symbols: Vec<String>,
 }
 
@@ -70,7 +72,8 @@ impl Fresh {
             return Err("設定が読み込まれていない".to_string());
         }
         let (config, trace) =
-            parser::load_traced(&source.root, &source.symbols).map_err(|e| e.to_string())?;
+            parser::load_traced(&source.root, source.root_in_setting, &source.symbols)
+                .map_err(|e| e.to_string())?;
         let mut files = HashMap::new();
         for path in std::iter::once(&source.root).chain(trace.iter().map(|s| &s.file)) {
             if !files.contains_key(path)
@@ -316,7 +319,7 @@ fn apply(source: &Source, edits: &Edits) -> Result<(), String> {
             return Err(format!("{}: 書けない: {e}", path.display()));
         }
     }
-    if let Err(e) = parser::load_traced(&source.root, &source.symbols) {
+    if let Err(e) = parser::load_traced(&source.root, source.root_in_setting, &source.symbols) {
         restore(&plan);
         return Err(format!(
             "書き換えた設定が読み込めないので、元に戻した。\n{e}"

@@ -87,9 +87,10 @@ impl std::error::Error for LoadError {}
 type Result<T> = std::result::Result<T, LoadError>;
 
 /// `include` のファイルを探すフォルダ（mayu の「ホームディレクトリ」。`getHomeDirectories`）。
-/// 上から順に探す。`root` は最初に読む `.mayu`。
+/// 上から順に探す。`setting_path` は設定に書いてある `.mayu` のパス。設定のパスが空で、
+/// exe のフォルダの `.mayu` を探して読んだときは `None`。
 ///
-/// 1. 最初に読む `.mayu` のあるフォルダ
+/// 1. 設定に書いてある `.mayu` のあるフォルダ（`setting_path` が `None` なら無い）
 /// 2. `%HOME%`
 /// 3. `%HOMEDRIVE%%HOMEPATH%`
 /// 4. `%USERPROFILE%`
@@ -98,13 +99,16 @@ type Result<T> = std::result::Result<T, LoadError>;
 ///
 /// yamy は 6 だけを探す（doc/spec.md）。
 fn home_directories(
-    root: &Path,
+    setting_path: Option<&Path>,
     env: impl Fn(&str) -> Option<OsString>,
     current_dir: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
 ) -> Vec<PathBuf> {
     let mut homes = Vec::new();
-    if let Some(dir) = root.parent().filter(|d| !d.as_os_str().is_empty()) {
+    if let Some(dir) = setting_path
+        .and_then(Path::parent)
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         homes.push(dir.to_path_buf());
     }
     homes.extend(env("HOME").map(PathBuf::from));
@@ -119,9 +123,9 @@ fn home_directories(
 }
 
 /// いまの環境での [`home_directories`]。
-fn home_directories_now(root: &Path) -> Vec<PathBuf> {
+fn home_directories_now(setting_path: Option<&Path>) -> Vec<PathBuf> {
     home_directories(
-        root,
+        setting_path,
         |name| std::env::var_os(name),
         std::env::current_dir().ok(),
         std::env::current_exe()
@@ -140,10 +144,12 @@ fn in_directory(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// ファイルから読み込む。`include` は [`home_directories`] から探す。
+/// `in_setting` は、`path` が設定に書いてあるパスか（設定のパスが空で、exe のフォルダの
+/// `.mayu` を探して読むときは `false`）。
 /// `symbols` は `define` 済みとして扱うシンボル（yamy の設定の `-D` と起動引数の `-D`）。
-pub fn load(path: &Path, symbols: &[String]) -> Result<Config> {
+pub fn load(path: &Path, in_setting: bool, symbols: &[String]) -> Result<Config> {
     let mut loader = Loader::new();
-    loader.homes = home_directories_now(path);
+    loader.homes = home_directories_now(in_setting.then_some(path));
     loader.symbols.extend(symbols.iter().map(|s| lower(s)));
     loader.load_file(path, 0)?;
     loader.finish()
@@ -158,9 +164,9 @@ pub fn load_str(src: &str, name: &str, dir: &Path) -> Result<Config> {
 }
 
 /// [`load`] と、読んだ文の記録。
-pub fn load_traced(path: &Path, symbols: &[String]) -> Result<(Config, Trace)> {
+pub fn load_traced(path: &Path, in_setting: bool, symbols: &[String]) -> Result<(Config, Trace)> {
     let mut loader = Loader::new();
-    loader.homes = home_directories_now(path);
+    loader.homes = home_directories_now(in_setting.then_some(path));
     loader.symbols.extend(symbols.iter().map(|s| lower(s)));
     loader.load_file(path, 0)?;
     let trace = std::mem::take(&mut loader.trace);
@@ -2662,7 +2668,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
-        let r = load(&dir.join(files[0].0), symbols);
+        let r = load(&dir.join(files[0].0), true, symbols);
         std::fs::remove_dir_all(&dir).unwrap();
         r
     }
@@ -4956,6 +4962,20 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
+    fn include_is_not_searched_beside_a_file_that_is_not_in_the_setting() {
+        // 設定のパスが空で読んだ .mayu のフォルダは、1 つ目のフォルダにならない
+        let dir = std::env::temp_dir().join(format!("newmayu-no-setting-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("only-here-7f3a.mayu"), "").unwrap();
+        let top = dir.join(".mayu");
+        std::fs::write(&top, "include \"only-here-7f3a.mayu\"\n").unwrap();
+        let (with, without) = (load(&top, true, &[]), load(&top, false, &[]));
+        std::fs::remove_dir_all(&dir).unwrap();
+        with.unwrap();
+        assert!(without.unwrap_err().message.contains("見つからない"));
+    }
+
+    #[test]
     fn include_takes_the_first_home_directory_that_has_the_file() {
         let base = std::env::temp_dir().join(format!("newmayu-homes-{}", std::process::id()));
         let (first, second) = (base.join("first"), base.join("second"));
@@ -4994,7 +5014,7 @@ key A = &Prefix(Sub, yes)"
         let top = dir.join("top.mayu");
         let name = inner.display().to_string().replace('\\', "/");
         std::fs::write(&top, format!("include \"{name}\"\n")).unwrap();
-        let r = load(&top, &[]);
+        let r = load(&top, true, &[]);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(r.unwrap_err().message.contains("見つからない"));
     }
@@ -5012,7 +5032,7 @@ key A = &Prefix(Sub, yes)"
         };
         assert_eq!(
             home_directories(
-                Path::new("E:\\my\\top.mayu"),
+                Some(Path::new("E:\\my\\top.mayu")),
                 env,
                 Some("F:\\cwd".into()),
                 Some("G:\\exe".into())
@@ -5030,8 +5050,18 @@ key A = &Prefix(Sub, yes)"
         // 無いものは飛ばす。HOMEDRIVE と HOMEPATH は両方あるときだけ
         let env = |name: &str| -> Option<OsString> { (name == "HOMEDRIVE").then(|| "D:".into()) };
         assert_eq!(
-            home_directories(Path::new("top.mayu"), env, None, Some("G:\\exe".into())),
+            home_directories(
+                Some(Path::new("top.mayu")),
+                env,
+                None,
+                Some("G:\\exe".into())
+            ),
             [PathBuf::from("G:\\exe")]
+        );
+        // 設定のパスが空なら、1 つ目のフォルダは無い
+        assert_eq!(
+            home_directories(None, env, Some("F:\\cwd".into()), Some("G:\\exe".into())),
+            ["F:\\cwd", "G:\\exe"].map(PathBuf::from)
         );
     }
 
@@ -5134,7 +5164,7 @@ key A = &Prefix(Sub, yes)"
     fn load_shipped(symbols: &[&str]) -> Config {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../installer/files/dot.mayu");
         let symbols: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
-        match load(&path, &symbols) {
+        match load(&path, true, &symbols) {
             Ok(c) => c,
             Err(e) => panic!("{e}"),
         }

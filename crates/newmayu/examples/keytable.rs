@@ -34,16 +34,20 @@ fn main() -> ExitCode {
         eprintln!("使い方: keytable <file.mayu> [-Dシンボル…] [--scope キーマップ名] [--window]");
         return ExitCode::FAILURE;
     };
-    let source = Source { root, symbols };
+    let source = Source {
+        root,
+        root_in_setting: true,
+        symbols,
+    };
     if window {
-        let config = match parser::load(&source.root, &source.symbols) {
+        let config = match parser::load(&source.root, true, &source.symbols) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("{e}");
                 return ExitCode::FAILURE;
             }
         };
-        keyboard::set_config(&config, &source.root, &source.symbols);
+        keyboard::set_config(&config, &source.root, true, &source.symbols);
         keyboard::show();
         // 窓のスレッドに任せる。終わるときは Ctrl-C
         loop {
