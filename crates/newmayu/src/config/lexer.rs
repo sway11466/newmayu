@@ -163,9 +163,16 @@ fn scan_line(
             continue;
         }
 
-        // 文字列・正規表現
-        if c == '"' || c == '\'' || c == '/' {
-            let body = &rest[1..];
+        // 文字列・正規表現。正規表現は `/…/` か `\m@…@`（`\m` の次の 1 文字が囲む文字）
+        let m_quote = rest
+            .strip_prefix("\\m")
+            .and_then(|after| after.chars().next());
+        if c == '"' || c == '\'' || c == '/' || m_quote.is_some() {
+            let is_regex = c == '/' || m_quote.is_some();
+            let (c, body) = match m_quote {
+                Some(q) => (q, &rest[2 + q.len_utf8()..]),
+                None => (c, &rest[1..]),
+            };
             let mut end = None;
             let mut chars = body.char_indices();
             while let Some((i, ch)) = chars.next() {
@@ -185,12 +192,12 @@ fn scan_line(
                 });
             };
             let s = &body[..end];
-            tokens.push(if c == '/' {
+            tokens.push(if is_regex {
                 Token::Regex(unescape(s))
             } else {
                 Token::Str(unescape_string(s, c))
             });
-            rest = &body[end + 1..];
+            rest = &body[end + c.len_utf8()..];
             continue;
         }
 
@@ -624,6 +631,25 @@ mod tests {
         // 後ろに空白があれば行の最後ではないので続かない
         let lines = tokenize("key A = B \\ \nkey C = D").unwrap();
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn regex_token_with_a_chosen_quote() {
+        // \m の次の 1 文字で囲む。中の / はそのまま書ける
+        assert_eq!(
+            toks(r"window Web \m@^https?://@ : Global"),
+            vec![
+                Token::Name("window".into()),
+                Token::Name("Web".into()),
+                Token::Regex("^https?://".into()),
+                Token::Sym(":"),
+                Token::Name("Global".into()),
+            ]
+        );
+        // 囲む文字は何でもよい。`\囲む文字` でその文字を書ける
+        assert_eq!(toks(r"\m!a/b\!c!"), vec![Token::Regex("a/b!c".into())]);
+        assert_eq!(toks(r"\m「a」b「"), vec![Token::Regex("a」b".into())]);
+        assert!(tokenize(r"\m@abc").is_err());
     }
 
     #[test]

@@ -53,6 +53,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -85,25 +86,81 @@ impl std::error::Error for LoadError {}
 
 type Result<T> = std::result::Result<T, LoadError>;
 
-/// ファイルから読み込む。`include` は読んでいるファイルの場所からの相対パス。
+/// `include` のファイルを探すフォルダ（mayu の「ホームディレクトリ」。`getHomeDirectories`）。
+/// 上から順に探す。`root` は最初に読む `.mayu`。
+///
+/// 1. 最初に読む `.mayu` のあるフォルダ
+/// 2. `%HOME%`
+/// 3. `%HOMEDRIVE%%HOMEPATH%`
+/// 4. `%USERPROFILE%`
+/// 5. カレントディレクトリ
+/// 6. exe のあるフォルダ
+///
+/// yamy は 6 だけを探す（doc/spec.md）。
+fn home_directories(
+    root: &Path,
+    env: impl Fn(&str) -> Option<OsString>,
+    current_dir: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Some(dir) = root.parent().filter(|d| !d.as_os_str().is_empty()) {
+        homes.push(dir.to_path_buf());
+    }
+    homes.extend(env("HOME").map(PathBuf::from));
+    if let (Some(mut drive), Some(path)) = (env("HOMEDRIVE"), env("HOMEPATH")) {
+        drive.push(path);
+        homes.push(PathBuf::from(drive));
+    }
+    homes.extend(env("USERPROFILE").map(PathBuf::from));
+    homes.extend(current_dir);
+    homes.extend(exe_dir);
+    homes
+}
+
+/// いまの環境での [`home_directories`]。
+fn home_directories_now(root: &Path) -> Vec<PathBuf> {
+    home_directories(
+        root,
+        |name| std::env::var_os(name),
+        std::env::current_dir().ok(),
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+    )
+}
+
+/// フォルダ `dir` の `name`。mayu と同じく `dir` + `\` + `name` をつなげるだけなので、
+/// `name` に絶対パスを書いても読めない。
+fn in_directory(dir: &Path, name: &str) -> PathBuf {
+    let mut path = dir.as_os_str().to_os_string();
+    path.push("\\");
+    path.push(name);
+    PathBuf::from(path)
+}
+
+/// ファイルから読み込む。`include` は [`home_directories`] から探す。
 /// `symbols` は `define` 済みとして扱うシンボル（yamy の設定の `-D` と起動引数の `-D`）。
 pub fn load(path: &Path, symbols: &[String]) -> Result<Config> {
     let mut loader = Loader::new();
+    loader.homes = home_directories_now(path);
     loader.symbols.extend(symbols.iter().map(|s| lower(s)));
     loader.load_file(path, 0)?;
     loader.finish()
 }
 
-/// 文字列から読み込む（テスト用）。`include` は `dir` からの相対パス。
+/// 文字列から読み込む（テスト用）。`include` は `dir` から探す。
 pub fn load_str(src: &str, name: &str, dir: &Path) -> Result<Config> {
     let mut loader = Loader::new();
-    loader.load_source(src, name, dir, 0)?;
+    loader.homes = vec![dir.to_path_buf()];
+    loader.load_source(src, name, 0)?;
     loader.finish()
 }
 
 /// [`load`] と、読んだ文の記録。
 pub fn load_traced(path: &Path, symbols: &[String]) -> Result<(Config, Trace)> {
     let mut loader = Loader::new();
+    loader.homes = home_directories_now(path);
     loader.symbols.extend(symbols.iter().map(|s| lower(s)));
     loader.load_file(path, 0)?;
     let trace = std::mem::take(&mut loader.trace);
@@ -113,7 +170,8 @@ pub fn load_traced(path: &Path, symbols: &[String]) -> Result<(Config, Trace)> {
 /// [`load_str`] と、読んだ文の記録。
 pub fn load_str_traced(src: &str, name: &str, dir: &Path) -> Result<(Config, Trace)> {
     let mut loader = Loader::new();
-    loader.load_source(src, name, dir, 0)?;
+    loader.homes = vec![dir.to_path_buf()];
+    loader.load_source(src, name, 0)?;
     let trace = std::mem::take(&mut loader.trace);
     Ok((loader.finish()?, trace))
 }
@@ -240,6 +298,8 @@ struct Loader {
     /// `def option delay-of !!! = N`。
     one_shot_repeatable_delay: u32,
     keymaps: Vec<KeymapBuild>,
+    /// `include` のファイルを探すフォルダ。上から順（[`home_directories`]）。
+    homes: Vec<PathBuf>,
     /// キーマップ名（小文字化）→ `keymaps` の添字。
     keymap_names: HashMap<String, usize>,
     current: usize,
@@ -730,6 +790,7 @@ impl Loader {
             substs: Vec::new(),
             one_shot_repeatable_delay: 0,
             keymaps: vec![global],
+            homes: Vec::new(),
             keymap_names,
             current: 0,
             file: String::new(),
@@ -775,11 +836,10 @@ impl Loader {
                 return self.err("文字コードが判定できない（UTF-8 でも CP932 でもない）");
             }
         };
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        self.load_source(&src, &name, &dir, depth)
+        self.load_source(&src, &name, depth)
     }
 
-    fn load_source(&mut self, src: &str, name: &str, dir: &Path, depth: usize) -> Result<()> {
+    fn load_source(&mut self, src: &str, name: &str, depth: usize) -> Result<()> {
         self.file = name.to_string();
         self.line = 0;
         if depth > MAX_INCLUDE_DEPTH {
@@ -793,24 +853,24 @@ impl Loader {
             }
         };
         for line in &lines {
-            self.load_line(line, dir, depth)?;
+            self.load_line(line, depth)?;
             // include から戻ったらファイル名を戻す
             self.file = name.to_string();
         }
         Ok(())
     }
 
-    fn load_line(&mut self, line: &Line, dir: &Path, depth: usize) -> Result<()> {
+    fn load_line(&mut self, line: &Line, depth: usize) -> Result<()> {
         self.line = line.line;
         let mut cur = Cur {
             toks: &line.tokens,
             i: 0,
         };
-        self.load_statement(&mut cur, dir, depth)
+        self.load_statement(&mut cur, depth)
     }
 
     /// 1 文。`if ( SYM ) key A = B` のように if の後ろにも文が続くので、カーソルを受ける。
-    fn load_statement(&mut self, cur: &mut Cur, dir: &Path, depth: usize) -> Result<()> {
+    fn load_statement(&mut self, cur: &mut Cur, depth: usize) -> Result<()> {
         let Some(t) = cur.next() else {
             return self.err("文が空");
         };
@@ -820,10 +880,10 @@ impl Loader {
         let head_l = lower(head);
         // if / else / endif は読まない区間でも見る
         match head_l.as_str() {
-            "if" | "and" => return self.load_if(cur, dir, depth),
-            "else" => return self.load_else(cur, dir, depth, false, head),
+            "if" | "and" => return self.load_if(cur, depth),
+            "else" => return self.load_else(cur, depth, false, head),
             "elseif" | "elsif" | "elif" | "or" => {
-                return self.load_else(cur, dir, depth, true, head);
+                return self.load_else(cur, depth, true, head);
             }
             "endif" => {
                 self.load_endif(head)?;
@@ -835,7 +895,7 @@ impl Loader {
             return Ok(());
         }
         match head_l.as_str() {
-            "include" => self.load_include(cur, dir, depth),
+            "include" => self.load_include(cur, depth),
             "define" => self.load_define(cur),
             "def" => self.load_def(cur),
             "keymap" | "keymap2" => self.load_keymap(cur, false),
@@ -856,7 +916,7 @@ impl Loader {
     // 積まなかったら（`key`）1 行だけの if なので降ろす。
 
     /// `if ( [!] SYMBOL ) [文]`
-    fn load_if(&mut self, cur: &mut Cur, dir: &Path, depth: usize) -> Result<()> {
+    fn load_if(&mut self, cur: &mut Cur, depth: usize) -> Result<()> {
         self.expect_sym(cur, "(")?;
         let mut not = false;
         if cur.peek_sym("!") {
@@ -871,14 +931,13 @@ impl Loader {
         let exists = self.symbols.contains(&lower(&sym));
         let does_read = (exists != not) && self.can_read.last().copied().unwrap_or(true);
         self.can_read.push(does_read);
-        self.load_rest_of_if_line(cur, dir, depth, does_read)
+        self.load_rest_of_if_line(cur, depth, does_read)
     }
 
     /// `else [文]` / `elseif ( SYMBOL ) [文]`
     fn load_else(
         &mut self,
         cur: &mut Cur,
-        dir: &Path,
         depth: usize,
         is_else_if: bool,
         word: &str,
@@ -892,10 +951,10 @@ impl Loader {
                 return self.err(format!("`{word}` の後は ( シンボル )"));
             }
             let len = self.can_read.len();
-            self.load_if(cur, dir, depth)?;
+            self.load_if(cur, depth)?;
             return self.merge_if_level(len, does_read);
         }
-        self.load_rest_of_if_line(cur, dir, depth, does_read)
+        self.load_rest_of_if_line(cur, depth, does_read)
     }
 
     /// `endif`。降ろした段の値を返す。
@@ -906,18 +965,12 @@ impl Loader {
         }
     }
 
-    fn load_rest_of_if_line(
-        &mut self,
-        cur: &mut Cur,
-        dir: &Path,
-        depth: usize,
-        does_read: bool,
-    ) -> Result<()> {
+    fn load_rest_of_if_line(&mut self, cur: &mut Cur, depth: usize, does_read: bool) -> Result<()> {
         if cur.at_end() {
             return Ok(());
         }
         let len = self.can_read.len();
-        self.load_statement(cur, dir, depth)?;
+        self.load_statement(cur, depth)?;
         self.merge_if_level(len, does_read)
     }
 
@@ -937,16 +990,27 @@ impl Loader {
 
     // ---- 文ごとの読み込み ------------------------------------------------
 
-    fn load_include(&mut self, cur: &mut Cur, dir: &Path, depth: usize) -> Result<()> {
+    fn load_include(&mut self, cur: &mut Cur, depth: usize) -> Result<()> {
         let Some(Token::Str(file)) = cur.next() else {
             return self.err("include の後はファイル名の文字列");
         };
         self.expect_end(cur)?;
-        let path = PathBuf::from(file);
-        let path = if path.is_absolute() {
-            path
-        } else {
-            dir.join(path)
+        // 上から順に、開けた最初のものを読む（mayu の getFilename）
+        let found = self
+            .homes
+            .iter()
+            .map(|dir| in_directory(dir, file))
+            .find(|path| std::fs::File::open(path).is_ok());
+        let Some(path) = found else {
+            let homes: Vec<String> = self
+                .homes
+                .iter()
+                .map(|dir| dir.display().to_string())
+                .collect();
+            return self.err(format!(
+                "include のファイル `{file}` が見つからない（探した場所: {}）",
+                homes.join("、")
+            ));
         };
         let saved_line = self.line;
         self.record(StmtKind::Include { path: path.clone() });
@@ -4857,7 +4921,7 @@ key A = &Prefix(Sub, yes)"
     // ---- ファイルを読ませる（Medium） --------------------------------------------
 
     #[test]
-    fn include_reads_the_file_relative_to_the_including_file() {
+    fn include_reads_a_file_in_a_subfolder() {
         let top = format!("{KEYS}\ninclude \"sub/inner.mayu\"\nkey H = B\n");
         let c = load_files(
             "include",
@@ -4871,6 +4935,104 @@ key A = &Prefix(Sub, yes)"
         let g = global(&c);
         assert_eq!(g.assignments.len(), 2);
         assert_eq!(only(g, A).actions.len(), 1);
+    }
+
+    #[test]
+    fn include_is_searched_from_the_folder_of_the_first_file() {
+        // sub/inner.mayu の中の include も、最初に読む .mayu のフォルダから探す（mayu と同じ）
+        let top = format!("{KEYS}\ninclude \"sub/inner.mayu\"\n");
+        let c = load_files(
+            "include-home",
+            &[
+                ("top.mayu", top.as_bytes()),
+                ("sub/inner.mayu", b"include \"other.mayu\"\n"),
+                ("other.mayu", b"key A = B\n"),
+                ("sub/other.mayu", b"key A = B H\n"),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(only(global(&c), A).actions.len(), 1);
+    }
+
+    #[test]
+    fn include_takes_the_first_home_directory_that_has_the_file() {
+        let base = std::env::temp_dir().join(format!("newmayu-homes-{}", std::process::id()));
+        let (first, second) = (base.join("first"), base.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(second.join("a.mayu"), "key A = B\n").unwrap();
+        std::fs::write(second.join("b.mayu"), "key H = B\n").unwrap();
+        std::fs::write(first.join("b.mayu"), "key H = B A\n").unwrap();
+        let mut loader = Loader::new();
+        loader.homes = vec![first.clone(), second.clone()];
+        let src = format!("{KEYS}\ninclude \"a.mayu\"\ninclude \"b.mayu\"\n");
+        let r = loader.load_source(&src, "top.mayu", 0);
+        std::fs::remove_dir_all(&base).unwrap();
+        r.unwrap();
+        let c = loader.finish().unwrap();
+        // a.mayu は 2 つ目にしか無い。b.mayu は両方にあり、先のフォルダのものを読む
+        assert_eq!(only(global(&c), A).actions.len(), 1);
+        assert_eq!(only(global(&c), H).actions.len(), 2);
+    }
+
+    #[test]
+    fn include_of_a_missing_file_is_an_error() {
+        let top = format!("{KEYS}\ninclude \"nothing.mayu\"\n");
+        let e = load_files("include-missing", &[("top.mayu", top.as_bytes())], &[]).unwrap_err();
+        assert!(e.message.contains("nothing.mayu"), "{e}");
+        assert!(e.message.contains("見つからない"), "{e}");
+    }
+
+    #[test]
+    fn include_cannot_take_an_absolute_path() {
+        // mayu / yamy は「フォルダ + \ + 名前」をつなげて開くので、絶対パスは読めない
+        let dir = std::env::temp_dir().join(format!("newmayu-include-abs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inner = dir.join("inner.mayu");
+        std::fs::write(&inner, "key A = B\n").unwrap();
+        let top = dir.join("top.mayu");
+        let name = inner.display().to_string().replace('\\', "/");
+        std::fs::write(&top, format!("include \"{name}\"\n")).unwrap();
+        let r = load(&top, &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.unwrap_err().message.contains("見つからない"));
+    }
+
+    #[test]
+    fn home_directories_are_in_the_order_of_mayu() {
+        let env = |name: &str| -> Option<OsString> {
+            match name {
+                "HOME" => Some("H:\\home".into()),
+                "HOMEDRIVE" => Some("D:".into()),
+                "HOMEPATH" => Some("\\Users\\me".into()),
+                "USERPROFILE" => Some("C:\\Users\\me".into()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            home_directories(
+                Path::new("E:\\my\\top.mayu"),
+                env,
+                Some("F:\\cwd".into()),
+                Some("G:\\exe".into())
+            ),
+            [
+                "E:\\my",
+                "H:\\home",
+                "D:\\Users\\me",
+                "C:\\Users\\me",
+                "F:\\cwd",
+                "G:\\exe"
+            ]
+            .map(PathBuf::from)
+        );
+        // 無いものは飛ばす。HOMEDRIVE と HOMEPATH は両方あるときだけ
+        let env = |name: &str| -> Option<OsString> { (name == "HOMEDRIVE").then(|| "D:".into()) };
+        assert_eq!(
+            home_directories(Path::new("top.mayu"), env, None, Some("G:\\exe".into())),
+            [PathBuf::from("G:\\exe")]
+        );
     }
 
     #[test]
