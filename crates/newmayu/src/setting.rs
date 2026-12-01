@@ -4,6 +4,7 @@
 //! - `.mayu0`〜`.mayu255` = `名前;パス;シンボル`。シンボルは `-D名前` を `;` で区切る
 //! - `.mayuIndex` = 選択中の番号
 //! - `logFont` = ログダイアログのフォント
+//! - `keyboardLayout` = キーの割り当ての窓で選んだキーボードの種類（yamy に無い）
 //!
 //! `.mayu0` から順に読み、無い番号で止まる（yamy と同じ）。
 
@@ -210,6 +211,15 @@ impl Ini {
 
     pub fn set_log_font(&self, value: &str) -> bool {
         self.write("logFont", value)
+    }
+
+    /// キーの割り当ての窓で選んだキーボードの種類（`jis109`・`us104`。yamy に無い）。
+    pub fn keyboard_layout(&self) -> Option<String> {
+        self.read("keyboardLayout")
+    }
+
+    pub fn set_keyboard_layout(&self, value: &str) -> bool {
+        self.write("keyboardLayout", value)
     }
 
     /// 値。空の値は無いのと同じ（yamy と同じ）。

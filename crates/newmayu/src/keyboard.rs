@@ -62,6 +62,7 @@ use crate::log;
 use crate::model::{Config, Key, KeymapId};
 use crate::recorder::{Outcome, Recorder};
 use crate::scanmap::{self, Entry};
+use crate::setting::Ini;
 
 // ---- 外からの窓口 ----
 
@@ -761,7 +762,7 @@ struct View {
     combo: HWND,
     /// 新しく足す入替の方式を選ぶ欄。全体（Global）の「キー入替」でだけ出す。
     method: HWND,
-    /// キーボードの種類を選ぶ欄（いまは日本語 109 だけ）。
+    /// キーボードの種類を選ぶ欄。並びは [`layout::all`]。選んだ種類は `yamy.ini` に覚える。
     kbd: HWND,
     /// レジストリの Scancode Map の入替。絵を作り直すたびに読む。
     registry: Vec<Entry>,
@@ -1340,13 +1341,20 @@ fn ui_thread() -> Result<(), String> {
         CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | tab,
         ID_KBD,
     )?;
-    send(
-        kbd,
-        CB_ADDSTRING,
-        0,
-        w!("日本語 109 キーボード").as_ptr() as isize,
-    );
-    send(kbd, CB_SETCURSEL, 0, 0);
+    let layouts = layout::all();
+    for l in &layouts {
+        send(
+            kbd,
+            CB_ADDSTRING,
+            0,
+            HSTRING::from(l.name).as_ptr() as isize,
+        );
+    }
+    // 前に選んだ種類を覚えていればそれ。無ければ、`.mayu` が英語配列用（`USE104`）なら英語 104
+    let use104 = current_source().is_some_and(|s| s.symbols.iter().any(|x| x == "USE104"));
+    let saved = Ini::beside_exe().ok().and_then(|i| i.keyboard_layout());
+    let kbd_index = layout::initial(saved.as_deref(), use104);
+    send(kbd, CB_SETCURSEL, kbd_index, 0);
     let method = child(
         hwnd,
         w!("COMBOBOX"),
@@ -1403,7 +1411,7 @@ fn ui_thread() -> Result<(), String> {
         config,
         selected: 0,
         show,
-        layout: layout::jis109(),
+        layout: layouts[kbd_index].clone(),
         scene: Vec::new(),
         hot: None,
         picked: None,
@@ -1534,6 +1542,23 @@ fn on_command(hwnd: HWND, wp: WPARAM) {
             reload_table(hwnd);
         }
         (ID_ADD | ID_EDIT | ID_DELETE | ID_APP, BN_CLICKED) => table_command(hwnd, id),
+        (ID_KBD, CBN_SELCHANGE) => {
+            let Some(kbd) = with_view(|v| v.kbd) else {
+                return;
+            };
+            let sel = send(kbd, CB_GETCURSEL, 0, 0).max(0) as usize;
+            if let Some(layout) = layout::all().into_iter().nth(sel) {
+                // 選んだ種類を覚えておく（次に窓を開いたときも同じ絵にする）
+                if let Ok(ini) = Ini::beside_exe() {
+                    ini.set_keyboard_layout(layout.id);
+                }
+                with_view(|v| {
+                    v.layout = layout;
+                    v.rebuild();
+                });
+                place(hwnd);
+            }
+        }
         (ID_NAV | ID_NUMPAD, BN_CLICKED) => {
             let show = Show {
                 nav: send(chk_nav, BM_GETCHECK, 0, 0) == 1,

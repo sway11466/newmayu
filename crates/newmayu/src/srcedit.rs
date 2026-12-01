@@ -122,6 +122,31 @@ pub fn comment(text: &str, line: usize) -> String {
 
 /// 文の右辺を `new_rhs` に替える。左辺・字下げ・コメントはそのまま。コメントの桁もなるべく保つ。
 /// 続きの行のある文は 1 行にまとまる。`=` が先頭の行に無い文は扱わない（`None`）。
+/// `key` 文の左辺を替える。`=` が文の最初の行に無い文と、`key` 以外の文は `None`。
+pub fn set_lhs(text: &str, line: usize, new_lhs: &str) -> Option<String> {
+    let lines = split(text);
+    let r = range(&lines, line)?;
+    let (at, start, _) = equal_sign(&lines, r)?;
+    if at != r.0 {
+        return None;
+    }
+    let whole = lines[r.0];
+    let first = body(whole);
+    let before = &first[..start];
+    let indent = &before[..before.len() - before.trim_start().len()];
+    let word = before.split_whitespace().next()?;
+    if !word.eq_ignore_ascii_case("key") {
+        return None;
+    }
+    let new_line = format!(
+        "{indent}{word} {} {}{}",
+        new_lhs.trim(),
+        &first[start..],
+        ending(whole)
+    );
+    Some(replace(&lines, (r.0, r.0), &new_line))
+}
+
 pub fn set_rhs(text: &str, line: usize, new_rhs: &str) -> Option<String> {
     let lines = split(text);
     let r = range(&lines, line)?;
@@ -313,6 +338,23 @@ mod tests {
             out,
             "keymap Sub\r\n key C-s   = F3       # 検索\r\n key C-t = \\\r\n   A \\\r\n   B  # 二つ\r\nkey C-x => C-c\r\n"
         );
+    }
+
+    #[test]
+    fn set_lhs_replaces_only_the_keys_before_the_equal_sign() {
+        let out = set_lhs(" key C-s = F3  # 検索\r\n", 1, "C-A-s").unwrap();
+        assert_eq!(out, " key C-A-s = F3  # 検索\r\n");
+    }
+
+    #[test]
+    fn set_lhs_keeps_the_following_lines_of_the_statement() {
+        let out = set_lhs(" key C-t = \\\n   A B\n key C-x = C\n", 1, "C-k").unwrap();
+        assert_eq!(out, " key C-k = \\\n   A B\n key C-x = C\n");
+    }
+
+    #[test]
+    fn set_lhs_refuses_a_statement_that_is_not_key() {
+        assert_eq!(set_lhs("def subst *A = *B\n", 1, "C"), None);
     }
 
     #[test]

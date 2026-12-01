@@ -171,6 +171,15 @@ pub fn strokes_text(config: &Config, strokes: &[Stroke]) -> String {
         .join(" ")
 }
 
+/// 欄の文字列 `field` の後ろに、一覧で選んだ 1 打 `stroke` を足したもの。
+/// `single`（キー入替の欄）なら、足さずに入れ替える。
+pub fn append_stroke(field: &str, stroke: &str, single: bool) -> String {
+    match field.trim() {
+        f if single || f.is_empty() => stroke.to_string(),
+        f => format!("{f} {stroke}"),
+    }
+}
+
 /// 打った文字列（`C-x k`、`LAlt f p`）をストロークの並びにする。
 pub fn parse_strokes(config: &Config, text: &str) -> Result<Vec<Stroke>, String> {
     let lines = tokenize(text).map_err(|e| e.message)?;
@@ -740,6 +749,79 @@ pub fn update(
     Ok(work.finish())
 }
 
+/// 行のキー（左辺）・右辺・コメントを替える。キーが同じなら [`update`] と同じ。
+///
+/// キーを変えられるのは、ショートカットの自分の行だけ。最後の 1 打だけが違うならその行を書き換え、
+/// 1 打目が違う・打数が違うなら、行を消して足し直す。
+pub fn rekey(
+    doc: Doc,
+    scope: KeymapId,
+    tab: Tab,
+    row: &Row,
+    lhs: &str,
+    rhs: &str,
+    comment: &str,
+) -> Result<Edits, EditError> {
+    let old = parse_strokes(doc.config, &row.lhs).map_err(EditError::Message)?;
+    let new = parse_strokes(doc.config, lhs).map_err(EditError::Message)?;
+    if old == new {
+        return update(doc, scope, tab, row, rhs, comment);
+    }
+    if tab != Tab::Shortcut || !row.own || !row.editable {
+        return msg("この行のキーは画面では変えられない");
+    }
+    if new.is_empty() {
+        return msg("キーが空");
+    }
+    let taken = [Tab::Swap, Tab::Shortcut].into_iter().any(|t| {
+        rows(doc, scope, t).iter().any(|r| {
+            r.own
+                && (t == Tab::Shortcut || r.method == Method::Keymap)
+                && parse_strokes(doc.config, &r.lhs).is_ok_and(|s| s == new)
+        })
+    });
+    if taken {
+        return msg(format!(
+            "`{}` には既に割り当てがある。その行を編集する",
+            lhs.trim()
+        ));
+    }
+    let rhs_strokes = parse_strokes(doc.config, rhs).map_err(EditError::Message)?;
+    if rhs_strokes.is_empty() {
+        return msg("割り当てが空");
+    }
+    let mut work = Work::new(doc);
+    let n = new.len();
+    if old.len() == n && old[..n - 1] == new[..n - 1] {
+        // 最後の 1 打だけが違う。その行を書き換える。キーの名前は打ったまま書く
+        let words: Vec<&str> = lhs.split_whitespace().collect();
+        let written = match words.last() {
+            Some(w) if words.len() == n => w.to_string(),
+            _ => stroke_text(doc.config, &new[n - 1]),
+        };
+        let s = &doc.trace[row.stmt];
+        let text = work.text(&s.file);
+        work.put(&s.file, srcedit::set_lhs(&text, s.line, &written))?;
+        let text = work.text(&s.file);
+        work.put(&s.file, srcedit::set_rhs(&text, s.line, &typed(rhs)))?;
+        let text = work.text(&s.file);
+        work.put(&s.file, srcedit::set_comment(&text, s.line, comment))?;
+    } else {
+        remove_into(&mut work, row)?;
+        add_into(
+            &mut work,
+            scope,
+            tab,
+            lhs,
+            rhs,
+            comment,
+            Method::Keymap,
+            false,
+        )?;
+    }
+    Ok(work.finish())
+}
+
 /// 行を足す。`replace_first` は、2 ストロークの 1 打目にある単独の割り当てを入口に替えてよいか。
 #[allow(clippy::too_many_arguments)]
 pub fn add(
@@ -1000,6 +1082,90 @@ pub fn add_app(doc: Doc, name: &str, exe: &str) -> Result<Edits, EditError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rekey_rewrites_the_key_of_the_line_in_place() {
+        let l = load(APP);
+        let row = l.row("App", Tab::Shortcut, "C-K");
+        let edits = rekey(l.doc(), l.id("App"), Tab::Shortcut, &row, "C-x", "F4", "次").unwrap();
+        assert_eq!(
+            body_after(edits),
+            "keymap Global
+ key C-s = C-f  # 検索
+ key C-k = Esc
+keymap KeymapApp : Global
+ key C-x = F4   # 次
+window App /app\\.exe/ : KeymapApp
+"
+        );
+    }
+
+    #[test]
+    fn rekey_with_the_same_key_only_updates_the_assignment() {
+        let l = load(APP);
+        let row = l.row("App", Tab::Shortcut, "C-K");
+        let edits = rekey(l.doc(), l.id("App"), Tab::Shortcut, &row, "C-k", "F4", "次").unwrap();
+        assert!(body_after(edits).contains(" key C-k = F4   # 次\n"));
+    }
+
+    #[test]
+    fn rekey_refuses_a_key_that_already_has_an_assignment() {
+        let l = load("keymap Global\n key C-s = C-f\n key C-k = Esc\n");
+        let row = l.row("Global", Tab::Shortcut, "C-K");
+        let r = rekey(
+            l.doc(),
+            l.id("Global"),
+            Tab::Shortcut,
+            &row,
+            "C-s",
+            "Esc",
+            "",
+        );
+        assert!(matches!(r, Err(EditError::Message(_))));
+    }
+
+    #[test]
+    fn rekey_refuses_an_inherited_line() {
+        let l = load(APP);
+        let row = l.row("App", Tab::Shortcut, "C-S");
+        let r = rekey(l.doc(), l.id("App"), Tab::Shortcut, &row, "C-x", "C-f", "");
+        assert!(matches!(r, Err(EditError::Message(_))));
+    }
+
+    #[test]
+    fn rekey_to_two_strokes_removes_the_line_and_adds_it_again() {
+        let l = load("keymap Global\n key C-s = C-f\n");
+        let row = l.row("Global", Tab::Shortcut, "C-S");
+        let edits = rekey(
+            l.doc(),
+            l.id("Global"),
+            Tab::Shortcut,
+            &row,
+            "C-x k",
+            "C-f",
+            "",
+        )
+        .unwrap();
+        let body = body_after(edits);
+        assert!(!body.contains("key C-s"));
+        assert!(body.contains("&Prefix("));
+        assert!(body.contains(" key k = C-f\n"));
+    }
+
+    #[test]
+    fn append_stroke_fills_an_empty_field() {
+        assert_eq!(append_stroke("  ", "C-x", false), "C-x");
+    }
+
+    #[test]
+    fn append_stroke_adds_the_next_stroke_after_a_space() {
+        assert_eq!(append_stroke("C-x ", "k", false), "C-x k");
+    }
+
+    #[test]
+    fn append_stroke_replaces_the_key_of_a_single_key_field() {
+        assert_eq!(append_stroke("A", "B", true), "B");
+    }
     use crate::config::parser::load_str_traced;
     use crate::srcedit::MARKER;
 

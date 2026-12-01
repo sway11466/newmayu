@@ -43,7 +43,7 @@ use crate::config::parser::{self, Trace};
 use crate::dialog::*;
 use crate::engine::Input;
 use crate::keytable::{self, Doc, EditError, Edits, Method, Row, Tab};
-use crate::model::{Config, Edge, Key, KeymapId, LockState, ModState, ScanPrefix};
+use crate::model::{BasicMod, Config, Edge, Key, KeymapId, LockState, ModState, ScanPrefix};
 use crate::recorder::{Outcome, Recorder};
 use crate::scanmap::{self, Entry};
 use crate::srcedit::{self, Enc};
@@ -630,17 +630,19 @@ impl Ctx<'_> {
             rhs: row.rhs.clone(),
             comment: row.comment.clone(),
             method: row.method,
-            lhs_fixed: true,
+            // キーを変えられるのは、ショートカットの自分の行
+            lhs_fixed: !(self.tab == Tab::Shortcut && row.own),
             method_fixed: true,
         };
         if !run_form(self.owner, &mut form, &fresh.config, id, self.tab) {
             return;
         }
-        self.finish(keytable::update(
+        self.finish(keytable::rekey(
             fresh.doc(),
             id,
             self.tab,
             row,
+            &form.lhs,
             &form.rhs,
             &form.comment,
         ));
@@ -813,6 +815,8 @@ const IDC_STATUS: i32 = 308;
 const IDC_CONFIRM: i32 = 309;
 const IDC_ABORT: i32 = 310;
 const IDC_CLEAR: i32 = 311;
+const IDC_LHS_LIST: i32 = 312;
+const IDC_RHS_LIST: i32 = 313;
 
 const CBS_DROPDOWNLIST: u32 = 0x3;
 const CB_ADDSTRING: u32 = 0x0143;
@@ -847,7 +851,7 @@ fn run_form(owner: HWND, form: &mut Form, config: &Config, scope: KeymapId, tab:
     };
     let mut t = Template::new(
         DS_CENTERMOUSE | WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        (0, 0, 250, 114),
+        (0, 0, 296, 114),
         caption,
     );
     let label = SS_LEFT;
@@ -859,7 +863,14 @@ fn run_form(owner: HWND, form: &mut Form, config: &Config, scope: KeymapId, tab:
             Class::Atom(BUTTON),
             "記録",
             IDC_LHS_REC,
-            (194, 6, 49, 14),
+            (194, 6, 45, 14),
+            button,
+        )
+        .item(
+            Class::Atom(BUTTON),
+            "一覧...",
+            IDC_LHS_LIST,
+            (243, 6, 46, 14),
             button,
         )
         .item(
@@ -874,11 +885,18 @@ fn run_form(owner: HWND, form: &mut Form, config: &Config, scope: KeymapId, tab:
             Class::Atom(BUTTON),
             "記録",
             IDC_RHS_REC,
-            (194, 24, 49, 14),
+            (194, 24, 45, 14),
+            button,
+        )
+        .item(
+            Class::Atom(BUTTON),
+            "一覧...",
+            IDC_RHS_LIST,
+            (243, 24, 46, 14),
             button,
         )
         .item(Class::Atom(STATIC), "説明(&D):", -1, (7, 45, 42, 8), label)
-        .item(Class::Atom(EDIT), "", IDC_COMMENT, (50, 43, 193, 12), edit)
+        .item(Class::Atom(EDIT), "", IDC_COMMENT, (50, 43, 239, 12), edit)
         .item(
             Class::Atom(STATIC),
             "方式(&M):",
@@ -890,10 +908,10 @@ fn run_form(owner: HWND, form: &mut Form, config: &Config, scope: KeymapId, tab:
             Class::Name("COMBOBOX"),
             "",
             IDC_METHOD,
-            (50, 61, 193, 60),
+            (50, 61, 239, 60),
             CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
         )
-        .item(Class::Atom(STATIC), "", IDC_STATUS, (7, 80, 236, 8), label)
+        .item(Class::Atom(STATIC), "", IDC_STATUS, (7, 80, 282, 8), label)
         .item(
             Class::Atom(BUTTON),
             "確定",
@@ -919,14 +937,14 @@ fn run_form(owner: HWND, form: &mut Form, config: &Config, scope: KeymapId, tab:
             Class::Atom(BUTTON),
             "OK",
             IDOK,
-            (150, 93, 44, 14),
+            (196, 93, 44, 14),
             BS_DEFPUSHBUTTON | WS_TABSTOP,
         )
         .item(
             Class::Atom(BUTTON),
             "キャンセル",
             IDCANCEL,
-            (198, 93, 45, 14),
+            (244, 93, 45, 14),
             button,
         );
     let mut state = FormState {
@@ -945,7 +963,7 @@ fn run_form(owner: HWND, form: &mut Form, config: &Config, scope: KeymapId, tab:
     r == 1
 }
 
-const IDLE: &str = "欄で Enter を押すか「記録」を押すと、押したキーが入る。";
+const IDLE: &str = "欄で Enter を押すか「記録」を押すと、押したキーが入る。「一覧」からも選べる。";
 const BUSY: &str = "記録中。Enter の長押しで確定、Esc の長押しで取り消し。";
 
 impl FormState<'_> {
@@ -962,6 +980,8 @@ impl FormState<'_> {
         }
         set(IDC_LHS_REC, !busy && !self.form.lhs_fixed);
         set(IDC_RHS_REC, !busy);
+        set(IDC_LHS_LIST, !busy && !self.form.lhs_fixed);
+        set(IDC_RHS_LIST, !busy);
         set(IDC_METHOD, !busy && !self.form.method_fixed);
         if let Some(h) = item(dlg, IDC_STATUS) {
             set_text(h, if busy { BUSY } else { IDLE });
@@ -1032,10 +1052,24 @@ impl FormState<'_> {
         }
     }
 
+    /// 「一覧」。選んだキーを欄の後ろに足す。
+    fn pick(&mut self, dlg: HWND, field: i32) {
+        if self.recording.is_some() || (field == IDC_LHS && self.form.lhs_fixed) {
+            return;
+        }
+        let Some(h) = item(dlg, field) else { return };
+        if let Some(stroke) = pick_key(dlg, self.config, self.tab == Tab::Swap) {
+            let single = self.tab == Tab::Swap;
+            set_text(h, &keytable::append_stroke(&text(h), &stroke, single));
+        }
+    }
+
     fn command(&mut self, dlg: HWND, id: i32) {
         match id {
             IDC_LHS_REC => self.start(dlg, IDC_LHS),
             IDC_RHS_REC => self.start(dlg, IDC_RHS),
+            IDC_LHS_LIST => self.pick(dlg, IDC_LHS),
+            IDC_RHS_LIST => self.pick(dlg, IDC_RHS),
             IDC_CONFIRM => self.stop(dlg, true),
             IDC_ABORT => self.stop(dlg, false),
             IDC_CLEAR => {
@@ -1172,6 +1206,133 @@ unsafe extern "system" fn form_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         WM_NCDESTROY => {
             RECORDING.store(0, Ordering::SeqCst);
             // SAFETY: 状態は run_form の持ち物なので、外すだけ。
+            unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, 0) };
+            0
+        }
+        _ => 0,
+    }
+}
+
+// ---- キーを一覧から選ぶダイアログ ----
+
+const IDC_KEYS: i32 = 501;
+/// 修飾のチェックボックス。番号は続き。
+const IDC_KEY_MOD: i32 = 510;
+const KEY_MODS: [(&str, BasicMod); 4] = [
+    ("Ctrl (C-)", BasicMod::Control),
+    ("Alt (A-)", BasicMod::Alt),
+    ("Shift (S-)", BasicMod::Shift),
+    ("Win (W-)", BasicMod::Windows),
+];
+const LB_SETCURSEL: u32 = 0x0186;
+const WS_DISABLED: u32 = 0x0800_0000;
+const BM_GETCHECK: u32 = 0x00F0;
+
+struct KeyPick<'a> {
+    config: &'a Config,
+    /// 選んだ 1 打（`.mayu` の書き方）。
+    chosen: Option<String>,
+}
+
+/// キーの一覧から 1 打を選ぶ。`bare` なら修飾は選ばせない（キー入替の欄）。
+fn pick_key(owner: HWND, config: &Config, bare: bool) -> Option<String> {
+    let mut pick = KeyPick {
+        config,
+        chosen: None,
+    };
+    let mut t = Template::new(
+        DS_CENTERMOUSE | WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        (0, 0, 200, 190),
+        "キーを選ぶ",
+    );
+    t.item(
+        Class::Atom(STATIC),
+        "一緒に押す修飾キー:",
+        -1,
+        (7, 7, 186, 8),
+        SS_LEFT,
+    );
+    for (i, (name, _)) in KEY_MODS.iter().enumerate() {
+        let style = BS_AUTOCHECKBOX | WS_TABSTOP | if bare { WS_DISABLED } else { 0 };
+        t.item(
+            Class::Atom(BUTTON),
+            name,
+            IDC_KEY_MOD + i as i32,
+            (7 + (i as i16 % 2) * 93, 18 + (i as i16 / 2) * 12, 90, 10),
+            style,
+        );
+    }
+    t.item(
+        Class::Atom(LISTBOX),
+        "",
+        IDC_KEYS,
+        (7, 46, 186, 120),
+        LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+    )
+    .item(
+        Class::Atom(BUTTON),
+        "OK",
+        IDOK,
+        (100, 169, 44, 14),
+        BS_DEFPUSHBUTTON | WS_TABSTOP,
+    )
+    .item(
+        Class::Atom(BUTTON),
+        "キャンセル",
+        IDCANCEL,
+        (148, 169, 45, 14),
+        BS_PUSHBUTTON | WS_TABSTOP,
+    );
+    t.run(
+        Some(owner),
+        key_pick_proc,
+        LPARAM(&mut pick as *mut KeyPick as isize),
+    );
+    pick.chosen
+}
+
+unsafe extern "system" fn key_pick_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) -> isize {
+    match msg {
+        WM_INITDIALOG => {
+            // SAFETY: pick_key が渡した KeyPick。ダイアログが閉じるまで生きている。
+            unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, l.0) };
+            if let (Some(p), Some(list)) = (state::<KeyPick>(dlg), item(dlg, IDC_KEYS)) {
+                // `def key` の順（キーボードの並びに近い）
+                for (_, name) in &p.config.key_names {
+                    let line = HSTRING::from(name.as_str());
+                    send(list, LB_ADDSTRING, 0, line.as_ptr() as isize);
+                }
+                send(list, LB_SETCURSEL, 0, 0);
+            }
+            1
+        }
+        WM_COMMAND => {
+            let id = loword(w);
+            let code = (w.0 >> 16) & 0xffff;
+            if id == IDOK || (id == IDC_KEYS && code == LBN_DBLCLK) {
+                if let (Some(p), Some(list)) = (state::<KeyPick>(dlg), item(dlg, IDC_KEYS)) {
+                    let i = send(list, LB_GETCURSEL, 0, 0);
+                    let mods: Vec<BasicMod> = KEY_MODS
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, _)| {
+                            item(dlg, IDC_KEY_MOD + *n as i32)
+                                .is_some_and(|h| send(h, BM_GETCHECK, 0, 0) == 1)
+                        })
+                        .map(|(_, (_, m))| *m)
+                        .collect();
+                    p.chosen = p.config.key_names.get(i.max(0) as usize).map(|(key, _)| {
+                        keytable::stroke_text(p.config, &keytable::Stroke::new(&mods, *key))
+                    });
+                }
+                end(dlg, 1);
+            } else if id == IDCANCEL {
+                end(dlg, 0);
+            }
+            1
+        }
+        WM_NCDESTROY => {
+            // SAFETY: 状態は pick_key の持ち物なので、外すだけ。
             unsafe { SetWindowLongPtrW(dlg, GWLP_USERDATA, 0) };
             0
         }
