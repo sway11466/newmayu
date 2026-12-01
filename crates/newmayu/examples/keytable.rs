@@ -56,7 +56,7 @@ fn main() -> ExitCode {
     }
     for (tab, title) in [(Tab::Swap, "キー入替"), (Tab::Shortcut, "ショートカット")] {
         println!("== {title}（{scope}）");
-        match keyedit::table(&source, &scope, tab) {
+        match keyedit::table(&source, &scope, tab, false) {
             Ok(rows) => {
                 for r in rows {
                     println!(

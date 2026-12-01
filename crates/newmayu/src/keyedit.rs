@@ -110,12 +110,13 @@ impl Fresh {
 }
 
 /// 表の行。`scope` は対象のキーマップ名。
-pub fn table(source: &Source, scope: &str, tab: Tab) -> Result<Vec<Row>, String> {
+/// `swaps` なら、ショートカットの表にキー入替の形の行も出す。
+pub fn table(source: &Source, scope: &str, tab: Tab, swaps: bool) -> Result<Vec<Row>, String> {
     let fresh = Fresh::load(source)?;
     let id = fresh
         .scope(scope)
         .ok_or_else(|| format!("キーマップ `{scope}` が無い"))?;
-    Ok(keytable::rows(fresh.doc(), id, tab))
+    Ok(keytable::rows_with(fresh.doc(), id, tab, swaps))
 }
 
 // ---- 表（リストビュー） ----
@@ -436,6 +437,8 @@ pub struct Ctx<'a> {
     /// 対象のキーマップ名。
     pub scope: &'a str,
     pub tab: Tab,
+    /// ショートカットの表に、キー入替の形の行も出している。
+    pub swaps: bool,
 }
 
 const STALE: &str =
@@ -459,7 +462,7 @@ impl Ctx<'_> {
 
     /// 表の行が、いまのファイルでも同じか。
     fn still(&self, fresh: &Fresh, id: KeymapId, row: &Row) -> bool {
-        let ok = keytable::rows(fresh.doc(), id, self.tab).contains(row);
+        let ok = keytable::rows_with(fresh.doc(), id, self.tab, self.swaps).contains(row);
         if !ok {
             warn(self.owner, STALE);
         }

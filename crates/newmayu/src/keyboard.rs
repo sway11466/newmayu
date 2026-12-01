@@ -152,6 +152,8 @@ const FIELD_PAD: i32 = 6;
 const COMBO_W: i32 = 240;
 const COMBO_DROP_H: i32 = 300;
 const METHOD_W: i32 = 250;
+/// 「キー入替の行も出す」の幅。
+const SWAPS_W: i32 = 180;
 /// キーボードの種類を選ぶ欄の幅。
 const KBD_W: i32 = 240;
 /// キーボードの段（種類と区画）の高さ。下の間も含む。
@@ -703,6 +705,7 @@ const ID_NAV: usize = 102;
 const ID_NUMPAD: usize = 103;
 const ID_METHOD: usize = 104;
 const ID_KBD: usize = 105;
+const ID_SWAPS: usize = 106;
 /// 新しく足す入替の方式。コンボボックスの並びと同じ。
 const METHODS: [(PCWSTR, SwapMethod); 3] = [
     (w!("def subst で入れ替える"), SwapMethod::Subst),
@@ -764,6 +767,8 @@ struct View {
     method: HWND,
     /// キーボードの種類を選ぶ欄。並びは [`layout::all`]。選んだ種類は `yamy.ini` に覚える。
     kbd: HWND,
+    /// 「ショートカット」の表に、キー入替の形の行も出すかのチェックボックス。
+    chk_swaps: HWND,
     /// レジストリの Scancode Map の入替。絵を作り直すたびに読む。
     registry: Vec<Entry>,
     chk_nav: HWND,
@@ -1044,7 +1049,7 @@ fn place(hwnd: HWND) {
         (
             v.dpi,
             v.fonts.ui,
-            [v.combo, v.chk_nav, v.chk_numpad, v.kbd],
+            [v.combo, v.chk_nav, v.chk_numpad, v.kbd, v.chk_swaps],
             v.layout.size(v.show),
             v.tabs,
             v.list,
@@ -1056,7 +1061,7 @@ fn place(hwnd: HWND) {
     }) else {
         return;
     };
-    let [combo, chk_nav, chk_numpad, kbd] = parts;
+    let [combo, chk_nav, chk_numpad, kbd, chk_swaps] = parts;
     let s = |v: i32| scale(v, dpi);
     // 位置と大きさはピクセル
     let put = |part: HWND, x: i32, y: i32, w: i32, h: i32, visible: bool| {
@@ -1091,6 +1096,8 @@ fn place(hwnd: HWND) {
         put(part, s(x), s(target), s(w), s(h), true);
         x += w + BAR_GAP;
     }
+    // 「ショートカット」では、その横に「キー入替の行も出す」
+    put(chk_swaps, s(x), s(target), s(SWAPS_W), s(BAR_H), !swap);
     let (cw, ch) = client_size(size, dpi);
     // 方式の欄は、案内の行の右の端に置く
     put(
@@ -1178,11 +1185,14 @@ fn refresh(hwnd: HWND) {
 
 /// 表の行を、いまのファイルから作り直す。
 fn reload_table(hwnd: HWND) {
-    let Some((tab, scope, list)) = with_view(|v| (table_tab(v.tab), v.scope(), v.list)) else {
+    let Some((tab, scope, list, chk_swaps)) =
+        with_view(|v| (table_tab(v.tab), v.scope(), v.list, v.chk_swaps))
+    else {
         return;
     };
+    let swaps = send(chk_swaps, BM_GETCHECK, 0, 0) == 1;
     let rows = match current_source() {
-        Some(source) => keyedit::table(&source, &scope, tab).unwrap_or_else(|e| {
+        Some(source) => keyedit::table(&source, &scope, tab, swaps).unwrap_or_else(|e| {
             log!("キーの割り当ての表を作れない: {e}");
             Vec::new()
         }),
@@ -1203,11 +1213,13 @@ fn table_command(hwnd: HWND, id: usize) {
     let Some(source) = current_source() else {
         return;
     };
+    let swaps = with_view(|v| v.chk_swaps).is_some_and(|c| send(c, BM_GETCHECK, 0, 0) == 1);
     let ctx = Ctx {
         owner: hwnd,
         source: &source,
         scope: &scope,
         tab,
+        swaps,
     };
     let row = keyedit::selected(list).and_then(|i| rows.get(i));
     match (id, row) {
@@ -1266,6 +1278,7 @@ fn perform(hwnd: HWND, act: Act) {
             source: &source,
             scope: &scope,
             tab: Tab::Swap,
+            swaps: false,
         }
         .swap(from, to, method);
         if reloading {
@@ -1355,6 +1368,19 @@ fn ui_thread() -> Result<(), String> {
     let saved = Ini::beside_exe().ok().and_then(|i| i.keyboard_layout());
     let kbd_index = layout::initial(saved.as_deref(), use104);
     send(kbd, CB_SETCURSEL, kbd_index, 0);
+    let chk_swaps = child(
+        hwnd,
+        w!("BUTTON"),
+        w!("キー入替の行も出す"),
+        BS_AUTOCHECKBOX | tab,
+        ID_SWAPS,
+    )?;
+    // 前に選んだ状態を覚えていればそれ。無ければ出す
+    let show_swaps = Ini::beside_exe()
+        .ok()
+        .and_then(|i| i.show_swap_rows())
+        .unwrap_or(true);
+    send(chk_swaps, BM_SETCHECK, usize::from(show_swaps), 0);
     let method = child(
         hwnd,
         w!("COMBOBOX"),
@@ -1404,6 +1430,7 @@ fn ui_thread() -> Result<(), String> {
         combo,
         method,
         kbd,
+        chk_swaps,
         registry: Vec::new(),
         chk_nav,
         chk_numpad,
@@ -1542,6 +1569,15 @@ fn on_command(hwnd: HWND, wp: WPARAM) {
             reload_table(hwnd);
         }
         (ID_ADD | ID_EDIT | ID_DELETE | ID_APP, BN_CLICKED) => table_command(hwnd, id),
+        (ID_SWAPS, BN_CLICKED) => {
+            // 選んだ状態を覚えておく
+            if let Some(chk) = with_view(|v| v.chk_swaps)
+                && let Ok(ini) = Ini::beside_exe()
+            {
+                ini.set_show_swap_rows(send(chk, BM_GETCHECK, 0, 0) == 1);
+            }
+            reload_table(hwnd);
+        }
         (ID_KBD, CBN_SELCHANGE) => {
             let Some(kbd) = with_view(|v| v.kbd) else {
                 return;

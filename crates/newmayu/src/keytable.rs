@@ -369,6 +369,12 @@ fn bare(s: &str) -> String {
 
 /// 表の行。自分の行が先、引き継いだ行が後。
 pub fn rows(doc: Doc, scope: KeymapId, tab: Tab) -> Vec<Row> {
+    rows_with(doc, scope, tab, false)
+}
+
+/// 表の行。`swaps` なら、ショートカットの表に、キーマップの中のキー入替の形の行
+/// （修飾キーなしのキー 1 つ → キー 1 つ）も出す。
+pub fn rows_with(doc: Doc, scope: KeymapId, tab: Tab, swaps: bool) -> Vec<Row> {
     let entries = doc.entries();
     let own = doc.own_keymaps(scope);
     let mut out = Vec::new();
@@ -380,6 +386,7 @@ pub fn rows(doc: Doc, scope: KeymapId, tab: Tab) -> Vec<Row> {
             &own,
             "",
             0,
+            swaps,
             &mut vec![scope],
             &mut out,
         ),
@@ -448,6 +455,7 @@ fn walk(
     own: &[KeymapId],
     prefix: &str,
     depth: usize,
+    swaps: bool,
     visiting: &mut Vec<KeymapId>,
     out: &mut Vec<Row>,
 ) {
@@ -465,7 +473,7 @@ fn walk(
             }
             seen.push(*lhs);
             let shape = doc.shape(*stmt);
-            if depth == 0 && doc.is_swap(&shape) {
+            if depth == 0 && !swaps && doc.is_swap(&shape) {
                 continue;
             }
             let is_own = own.contains(&km);
@@ -490,6 +498,7 @@ fn walk(
                     inner_own,
                     &format!("{prefix}{lhs_text} "),
                     depth + 1,
+                    swaps,
                     visiting,
                     out,
                 );
@@ -1150,6 +1159,29 @@ window App /app\\.exe/ : KeymapApp
         assert!(!body.contains("key C-s"));
         assert!(body.contains("&Prefix("));
         assert!(body.contains(" key k = C-f\n"));
+    }
+
+    #[test]
+    fn rows_with_swaps_lists_a_key_to_key_line_in_the_shortcut_tab() {
+        let l = load("keymap Global\n key A = B  # 入替\n key C-s = C-f\n");
+        let rows: Vec<(String, String)> = rows_with(l.doc(), l.id("Global"), Tab::Shortcut, true)
+            .into_iter()
+            .map(|r| (r.lhs, r.rhs))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("A".to_string(), "B".to_string()),
+                ("C-S".to_string(), "C-f".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_with_swaps_does_not_list_def_subst_in_the_shortcut_tab() {
+        let l = load("def subst *A = *B\nkeymap Global\n key C-s = C-f\n");
+        let rows = rows_with(l.doc(), l.id("Global"), Tab::Shortcut, true);
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]
