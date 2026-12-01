@@ -193,9 +193,9 @@ fn scan_line(
             };
             let s = &body[..end];
             tokens.push(if is_regex {
-                Token::Regex(unescape(s))
+                Token::Regex(unescape(s, c, true))
             } else {
-                Token::Str(unescape_string(s, c))
+                Token::Str(unescape(s, c, false))
             });
             rest = &body[end + c.len_utf8()..];
             continue;
@@ -271,15 +271,17 @@ fn parse_number_prefix(s: &str) -> Option<(i64, usize)> {
     Some((if neg { -value } else { value }, end))
 }
 
-/// 文字列 `"…"` `'…'` の中身の `\` を読み替える（yamy の `interpretMetaCharacters`）。
-/// `quote` は囲んだ文字。yamy と同じく UTF-16 の単位で扱う。
+/// 文字列 `"…"` `'…'` と正規表現 `/…/` `\m@…@` の中身の `\` を読み替える
+/// （yamy の `interpretMetaCharacters`）。`quote` は囲んだ文字。yamy と同じく UTF-16 の単位で扱う。
+/// `regex` は正規表現か。正規表現では `\1`…`\7` を 8 進にせず、そのまま残す
+/// （前に一致した部分を指す書き方）。
 ///
 /// - `\a \e \f \n \r \t \v` は制御文字、`\' \" \\` と `\囲んだ文字` はその文字
 /// - `\cX` はコントロール文字（`\c[` は ESC）。X が当てはまらなければ何も出さず、X は普通に読む
 /// - `\xXXXX` `\x{XXXX}` は 16 進、`\0XXX` `\1XXX`…`\7XXX` は 8 進の文字。0 なら何も出さない
-/// - それ以外の `\X` は `\X` のまま
+/// - それ以外の `\X` は `\X` のまま（正規表現の `\.` `\(` `\d` はここ）
 /// - 文字コード 0 ができたら、そこで文字列が終わる（yamy は C の文字列として返す）
-fn unescape_string(s: &str, quote: char) -> String {
+fn unescape(s: &str, quote: char, regex: bool) -> String {
     const BACKSLASH: u16 = b'\\' as u16;
     let src: Vec<u16> = s.encode_utf16().collect();
     let mut out: Vec<u16> = Vec::with_capacity(src.len());
@@ -351,7 +353,7 @@ fn unescape_string(s: &str, quote: char) -> String {
                     out.push(n as u16);
                 }
             }
-            Some('0'..='7') => {
+            Some(d @ '0'..='7') if !regex || d == '0' => {
                 let (n, end) = number(i, 8);
                 i = end;
                 if n > 0 {
@@ -385,25 +387,6 @@ fn control_code(c: char) -> Option<u16> {
         '?' => Some(127),
         _ => None,
     }
-}
-
-/// 正規表現 `/…/` の中身の `\` を読み替える。
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some(other) => out.push(other),
-                None => out.push('\\'),
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -650,6 +633,30 @@ mod tests {
         assert_eq!(toks(r"\m!a/b\!c!"), vec![Token::Regex("a/b!c".into())]);
         assert_eq!(toks(r"\m「a」b「"), vec![Token::Regex("a」b".into())]);
         assert!(tokenize(r"\m@abc").is_err());
+    }
+
+    fn regex(src: &str) -> String {
+        match toks(src).as_slice() {
+            [Token::Regex(s)] => s.clone(),
+            t => panic!("{t:?}"),
+        }
+    }
+
+    #[test]
+    fn regex_keeps_the_backslash_of_its_own_escapes() {
+        // default.mayu の書き方。`\.` `\(` は正規表現にそのまま渡す
+        assert_eq!(regex(r"/mayu\.exe:#32770$/"), r"mayu\.exe:#32770$");
+        assert_eq!(regex(r"/Java\(TM\) \d+ \w/"), r"Java\(TM\) \d+ \w");
+        // \1…\7 は前に一致した部分を指す書き方なので残す。\0 は 8 進
+        assert_eq!(regex(r"/(a)\1\7\0101/"), r"(a)\1\7A");
+    }
+
+    #[test]
+    fn regex_reads_the_same_escapes_as_a_string() {
+        assert_eq!(regex(r"/a\tb\x41\cA\e/"), "a\tbA\x01\x1b");
+        // 囲んだ文字と ' " \ は \ を外す
+        assert_eq!(regex(r#"/a\/b\'c\"d\\e/"#), r#"a/b'c"d\e"#);
+        assert_eq!(regex(r"\m@a\@b\/c@"), r"a@b\/c");
     }
 
     #[test]
