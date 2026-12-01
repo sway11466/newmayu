@@ -193,9 +193,9 @@ fn scan_line(
             };
             let s = &body[..end];
             tokens.push(if is_regex {
-                Token::Regex(unescape(s, c, true))
+                Token::Regex(unescape(s, Some(c), true))
             } else {
-                Token::Str(unescape(s, c, false))
+                Token::Str(unescape(s, Some(c), false))
             });
             rest = &body[end + c.len_utf8()..];
             continue;
@@ -227,7 +227,7 @@ fn scan_line(
             tokens.push(Token::Number(value, word[..used].to_string()));
             rest = &rest[used..];
         } else {
-            tokens.push(Token::Name(word.to_string()));
+            tokens.push(Token::Name(unescape(word, None, false)));
             rest = &rest[len..];
         }
     }
@@ -271,8 +271,9 @@ fn parse_number_prefix(s: &str) -> Option<(i64, usize)> {
     Some((if neg { -value } else { value }, end))
 }
 
-/// 文字列 `"…"` `'…'` と正規表現 `/…/` `\m@…@` の中身の `\` を読み替える
-/// （yamy の `interpretMetaCharacters`）。`quote` は囲んだ文字。yamy と同じく UTF-16 の単位で扱う。
+/// 文字列 `"…"` `'…'`、正規表現 `/…/` `\m@…@` の中身と、囲まない名前の `\` を読み替える
+/// （yamy の `interpretMetaCharacters`）。`quote` は囲んだ文字（名前なら無い）。
+/// yamy と同じく UTF-16 の単位で扱う。
 /// `regex` は正規表現か。正規表現では `\1`…`\7` を 8 進にせず、そのまま残す
 /// （前に一致した部分を指す書き方）。
 ///
@@ -281,7 +282,7 @@ fn parse_number_prefix(s: &str) -> Option<(i64, usize)> {
 /// - `\xXXXX` `\x{XXXX}` は 16 進、`\0XXX` `\1XXX`…`\7XXX` は 8 進の文字。0 なら何も出さない
 /// - それ以外の `\X` は `\X` のまま（正規表現の `\.` `\(` `\d` はここ）
 /// - 文字コード 0 ができたら、そこで文字列が終わる（yamy は C の文字列として返す）
-fn unescape(s: &str, quote: char, regex: bool) -> String {
+fn unescape(s: &str, quote: Option<char>, regex: bool) -> String {
     const BACKSLASH: u16 = b'\\' as u16;
     let src: Vec<u16> = s.encode_utf16().collect();
     let mut out: Vec<u16> = Vec::with_capacity(src.len());
@@ -309,7 +310,7 @@ fn unescape(s: &str, quote: char, regex: bool) -> String {
         }
         i += 1;
         let u = src[i];
-        if u == quote as u16 {
+        if quote.is_some_and(|q| u == q as u16) {
             out.push(u);
             i += 1;
             continue;
@@ -596,6 +597,25 @@ mod tests {
     }
 
     #[test]
+    fn name_reads_the_same_escapes_as_a_string() {
+        // def key \\ = 0x2b のキー名は \ 1 つ
+        assert_eq!(
+            toks(r"key \\ A\x42+C \q"),
+            vec![
+                Token::Name("key".into()),
+                Token::Name(r"\".into()),
+                Token::Name("AB+C".into()),
+                Token::Name(r"\q".into()),
+            ]
+        );
+        // 数字で始まれば数値で、読み替えない
+        assert_eq!(
+            toks(r"0x10\x41"),
+            vec![Token::Number(0x10, "0x10".into()), Token::Name("A".into())]
+        );
+    }
+
+    #[test]
     fn backslash_after_name_continues() {
         assert_eq!(
             toks("def key Foo\\\n= 0x10"),
@@ -607,10 +627,10 @@ mod tests {
                 Token::Number(0x10, "0x10".into()),
             ]
         );
-        // `\\` は 1 つ目が 2 つ目を名前に取り込むので続かない
+        // `\\` は 1 つ目が 2 つ目を名前に取り込むので続かない。名前の中では `\` 1 つになる
         let lines = tokenize("key A = B\\\\\nkey C = D").unwrap();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].tokens[3], Token::Name("B\\\\".into()));
+        assert_eq!(lines[0].tokens[3], Token::Name("B\\".into()));
         // 後ろに空白があれば行の最後ではないので続かない
         let lines = tokenize("key A = B \\ \nkey C = D").unwrap();
         assert_eq!(lines.len(), 2);
