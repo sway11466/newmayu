@@ -3500,4 +3500,171 @@ mod tests {
         assert_eq!(feed(&mut e, Input::down(A)), vec![]);
         assert_eq!(feed(&mut e, Input::up(A)), vec![]);
     }
+
+    // ---- M0-〜M9-（mayu 内部だけのモディファイヤ） -----------------------------
+
+    /// `key M0-A = B` を足す。
+    fn assign_mod0_a_to_b(global: &mut Keymap) {
+        global.assign(
+            A,
+            ModSpec::none().with(BasicMod::Mod0),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+    }
+
+    #[test]
+    fn mod0_selects_the_assignment() {
+        // mod mod0 = !X / key M0-A = B
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        assign_mod0_a_to_b(&mut global);
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+    }
+
+    #[test]
+    fn mod0_assignment_is_not_used_without_mod0() {
+        // mod mod0 = !X / key M0-A = B
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        assign_mod0_a_to_b(&mut global);
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn mod0_is_no_longer_pressed_after_its_key_is_released() {
+        // mod mod0 = !X / key M0-A = B
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        assign_mod0_a_to_b(&mut global);
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(X));
+        feed(&mut e, Input::up(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn true_mod0_key_outputs_nothing_by_itself() {
+        // mod mod0 = !X
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(X)), vec![]);
+        assert_eq!(feed(&mut e, Input::up(X)), vec![]);
+    }
+
+    #[test]
+    fn one_shot_mod0_key_alone_acts_as_the_key_on_release() {
+        // mod mod0 = !!X
+        let (config, mut global) = base();
+        global.add_one_shot_mod_key(BasicMod::Mod0, X);
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(X)), vec![]);
+        assert_eq!(
+            feed(&mut e, Input::up(X)),
+            vec![Output::Press(X), Output::Release(X)]
+        );
+    }
+
+    #[test]
+    fn one_shot_mod0_key_with_another_key_acts_as_mod0() {
+        // mod mod0 = !!X / key M0-A = B
+        let (config, mut global) = base();
+        global.add_one_shot_mod_key(BasicMod::Mod0, X);
+        assign_mod0_a_to_b(&mut global);
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+        assert_eq!(feed(&mut e, Input::up(X)), vec![]);
+    }
+
+    #[test]
+    fn plain_mod0_key_is_also_sent_as_the_key() {
+        // mod mod0 = X / key M0-A = B
+        let (config, mut global) = base();
+        global.add_mod_key(BasicMod::Mod0, X);
+        assign_mod0_a_to_b(&mut global);
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(X)), vec![Output::Press(X)]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn assignment_that_does_not_care_about_mod0_is_used_while_mod0_is_pressed() {
+        // mod mod0 = !X / key A = B（M0- を書かない割付は、M0 を問わない）
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        global.assign(
+            A,
+            ModSpec::none().dontcare(BasicMod::Mod0),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn assignment_that_requires_mod0_released_is_not_used_while_mod0_is_pressed() {
+        // mod mod0 = !X / key ~M0-A = B
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        global.assign(
+            A,
+            ModSpec::none().without(BasicMod::Mod0),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn mod9_is_told_apart_from_mod0() {
+        // mod mod9 = !X / key M0-A = B
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod9, X, ModMode::True);
+        assign_mod0_a_to_b(&mut global);
+        let mut e = engine(config, vec![global]);
+
+        feed(&mut e, Input::down(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn mod0_is_not_sent_with_an_output_key() {
+        // mod mod0 = !X / key A = M0-B（M0 は Windows に送らない）
+        let (config, mut global) = base();
+        global.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key_with(B, ModSpec::none().with(BasicMod::Mod0))],
+        );
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+    }
 }
