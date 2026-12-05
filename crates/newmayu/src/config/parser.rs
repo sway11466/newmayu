@@ -5777,4 +5777,151 @@ key A = &Prefix(Sub, yes)"
             })]
         );
     }
+
+    // ---- W- / M- / A-、def mod の別名、after-key-up、未対応のもの ---------------
+
+    #[test]
+    fn w_prefix_requires_windows() {
+        // key W-A = B
+        let c = load_ok("key W-A = B");
+        assert_eq!(only(global(&c), A).mods, base().with(BasicMod::Windows));
+    }
+
+    #[test]
+    fn m_prefix_requires_alt() {
+        // key M-A = B
+        let c = load_ok("key M-A = B");
+        assert_eq!(only(global(&c), A).mods, base().with(BasicMod::Alt));
+    }
+
+    #[test]
+    fn a_prefix_requires_alt() {
+        // key A-A = B
+        let c = load_ok("key A-A = B");
+        assert_eq!(only(global(&c), A).mods, base().with(BasicMod::Alt));
+    }
+
+    #[test]
+    fn def_mod_meta_is_alt() {
+        // def mod meta = 英数（KEYS に def mod alt = LAlt がある）
+        let c = load_ok("def mod meta = 英数");
+        assert_eq!(c.def_mods[BasicMod::Alt.index()], vec![LALT, EISUU]);
+    }
+
+    #[test]
+    fn def_mod_menu_is_alt() {
+        // def mod menu = 英数（KEYS に def mod alt = LAlt がある）
+        let c = load_ok("def mod menu = 英数");
+        assert_eq!(c.def_mods[BasicMod::Alt.index()], vec![LALT, EISUU]);
+    }
+
+    #[test]
+    fn def_mod_ctrl_is_control() {
+        // def mod ctrl = 英数（KEYS に def mod control = LControl RControl がある）
+        let c = load_ok("def mod ctrl = 英数");
+        assert_eq!(
+            c.def_mods[BasicMod::Control.index()],
+            vec![LCONTROL, RCONTROL, EISUU]
+        );
+    }
+
+    #[test]
+    fn def_mod_windows_lists_the_modifier_keys() {
+        // def mod windows = 英数
+        let c = load_ok("def mod windows = 英数");
+        assert_eq!(c.def_mods[BasicMod::Windows.index()], vec![EISUU]);
+    }
+
+    #[test]
+    fn def_mod_win_is_windows() {
+        // def mod win = 英数
+        let c = load_ok("def mod win = 英数");
+        assert_eq!(c.def_mods[BasicMod::Windows.index()], vec![EISUU]);
+    }
+
+    #[test]
+    fn def_mod_of_mod0_is_an_error() {
+        // def mod mod0 = 英数（mod0〜mod9 は、キーマップの中の mod でだけ割り当てる）
+        assert!(
+            load_err("def mod mod0 = 英数")
+                .message
+                .contains("def mod にできない")
+        );
+    }
+
+    #[test]
+    fn event_after_key_up_is_read() {
+        // event after-key-up = H
+        let c = load_ok("event after-key-up = H");
+        assert_eq!(
+            global(&c).event(EventKind::AfterKeyUp),
+            Some(&[Action::key_with(H, base())][..])
+        );
+    }
+
+    #[test]
+    fn touchpad_sticky_prefix_is_not_supported() {
+        // key TS-A = B
+        assert!(load_err("key TS-A = B").message.contains("未対応"));
+    }
+
+    #[test]
+    fn def_option_kana_lock_is_not_supported() {
+        // def option KL- = enable
+        assert!(
+            load_err("def option KL- = enable")
+                .message
+                .contains("未対応")
+        );
+    }
+
+    #[test]
+    fn def_option_sts4mayu_is_not_supported() {
+        // def option sts4mayu = enable
+        assert!(
+            load_err("def option sts4mayu = enable")
+                .message
+                .contains("未対応")
+        );
+    }
+
+    #[test]
+    fn def_option_mouse_event_is_not_supported() {
+        // def option mouse-event = true
+        assert!(
+            load_err("def option mouse-event = true")
+                .message
+                .contains("未対応")
+        );
+    }
+
+    #[test]
+    fn def_option_drag_threshold_is_not_supported() {
+        // def option drag-threshold = 30
+        assert!(
+            load_err("def option drag-threshold = 30")
+                .message
+                .contains("未対応")
+        );
+    }
+
+    #[test]
+    fn mouse_hook_is_not_supported() {
+        // key A = &MouseHook(Wheel, 12)
+        assert!(
+            load_err("key A = &MouseHook(Wheel, 12)")
+                .message
+                .contains("`&MouseHook` は未対応")
+        );
+    }
+
+    #[test]
+    fn direct_sstp_is_not_supported() {
+        // key A = &DirectSSTP(/Ghost/, "SEND SSTP/1.4")
+        assert!(
+            load_err("key A = &DirectSSTP(/Ghost/, \"SEND SSTP/1.4\")")
+                .message
+                .contains("`&DirectSSTP` は未対応")
+        );
+    }
 }
