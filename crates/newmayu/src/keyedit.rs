@@ -401,10 +401,10 @@ fn write_scanmap(owner: HWND, entries: &[Entry]) -> Result<(), String> {
 // ---- 表のボタン ----
 
 /// 物理キー `from` のキー入替の行。全体なら `def subst` を先に探す。
-fn swap_row(fresh: &Fresh, id: KeymapId, from: Key) -> Option<Row> {
-    let config = &fresh.config;
+fn swap_row(doc: Doc, id: KeymapId, from: Key) -> Option<Row> {
+    let config = doc.config;
     let after = looked(config, from);
-    let rows = keytable::rows(fresh.doc(), id, Tab::Swap);
+    let rows = keytable::rows(doc, id, Tab::Swap);
     let is = |r: &Row, key: Key| {
         keytable::parse_strokes(config, &r.lhs)
             .is_ok_and(|s| s == [keytable::Stroke::new(&[], key)])
@@ -428,6 +428,80 @@ pub enum SwapMethod {
     Keymap,
     /// レジストリの Scancode Map。全体だけ。
     Registry,
+}
+
+/// 絵で選んだ入替を、どこにどう書くか。
+#[derive(Debug, PartialEq, Eq)]
+enum SwapPlan {
+    /// 何もしない（消せる入替が無いのに同じキーを選んだ。選ぶのをやめただけ）。
+    Nothing,
+    /// 書かずに、理由を出す。
+    Refuse(&'static str),
+    /// レジストリの Scancode Map を、この入替の並びにする。
+    Registry(Vec<Entry>),
+    /// `.mayu` を書き換える。
+    Mayu(Result<Edits, EditError>),
+}
+
+const REGISTRY_ONLY_IN_GLOBAL: &str =
+    "このキーはレジストリで入れ替わっている。全体（Global）を選んで変える。";
+const NOT_WRITABLE_TO_REGISTRY: &str = "このキーはレジストリでは入れ替えられない。";
+const NOT_EDITABLE: &str = "このキーの割り当ては、画面では変えられない。`.mayu` を直接編集する。";
+
+/// 物理キー `from` を物理キー `to` に入れ替える（同じキーなら入替を消す）とき、どこにどう書くかを決める。
+/// `id` は選んでいるキーマップ、`registry` はいまのレジストリの入替、`method` は新しく足すときの方式。
+///
+/// 既に入替があれば、それが書かれている方式のまま変える（レジストリ、`def subst`、キーマップの中の順に探す）。
+/// 無ければ `method` の方式で足す（レジストリと `def subst` は全体だけ。アプリならキーマップの中）。
+/// `.mayu` に書く入替先は、`def subst` を当てた後のキー（押して出るキー）。レジストリはキーそのまま。
+fn plan_swap(
+    doc: Doc,
+    id: KeymapId,
+    mut registry: Vec<Entry>,
+    from: Key,
+    to: Key,
+    method: SwapMethod,
+) -> SwapPlan {
+    let config = doc.config;
+    let global = id == KeymapId(0);
+    let in_registry = scanmap::find(&registry, from).is_some();
+    let row = swap_row(doc, id, from);
+    if in_registry || (row.is_none() && global && method == SwapMethod::Registry) {
+        if !global {
+            return SwapPlan::Refuse(REGISTRY_ONLY_IN_GLOBAL);
+        }
+        if from == to {
+            if !in_registry {
+                return SwapPlan::Nothing;
+            }
+            scanmap::remove(&mut registry, from);
+        } else if !scanmap::writable(from) || !scanmap::writable(to) {
+            return SwapPlan::Refuse(NOT_WRITABLE_TO_REGISTRY);
+        } else {
+            scanmap::set(&mut registry, from, Some(to));
+        }
+        return SwapPlan::Registry(registry);
+    }
+    if from == to {
+        // 消せる入替が無ければ、選ぶのをやめただけ
+        return match row.filter(|r| r.own && r.editable) {
+            Some(row) => SwapPlan::Mayu(keytable::remove(doc, &row)),
+            None => SwapPlan::Nothing,
+        };
+    }
+    let rhs = config.key_name(looked(config, to));
+    SwapPlan::Mayu(match row {
+        Some(row) if !row.editable => return SwapPlan::Refuse(NOT_EDITABLE),
+        Some(row) => keytable::update(doc, id, Tab::Swap, &row, &rhs, &row.comment),
+        None => {
+            let (lhs, method) = if global && method != SwapMethod::Keymap {
+                (config.key_name(from), Method::Subst)
+            } else {
+                (config.key_name(looked(config, from)), Method::Keymap)
+            };
+            keytable::add(doc, id, Tab::Swap, &lhs, &rhs, "", method, false)
+        }
+    })
 }
 
 /// ボタンを押したときの状況。
@@ -496,75 +570,31 @@ impl Ctx<'_> {
     /// 絵で選んだキーの入替を、すぐに書く。`from` は入れ替える物理キー、`to` は入替先の物理キー。
     /// 同じキーなら、そのキーの入替を消す。
     ///
-    /// 既に入替があれば、それが書かれている方式のまま変える（レジストリ、`def subst`、キーマップの中の順に探す）。
-    /// 無ければ `method` の方式で足す（レジストリと `def subst` は全体だけ。アプリならキーマップの中）。
-    /// `.mayu` に書く入替先は、`def subst` を当てた後のキー（押して出るキー）。レジストリはキーそのまま。
+    /// どこにどう書くかは [`plan_swap`] が決める。
     ///
     /// `.mayu` を書いて本体に再読込を頼んだら真を返す（読み直した設定が、この後で届く）。
     pub fn swap(&self, from: Key, to: Key, method: SwapMethod) -> bool {
         let Some((fresh, id)) = self.fresh() else {
             return false;
         };
-        let config = &fresh.config;
-        let global = id == KeymapId(0);
-        let mut registry = read_scanmap();
-        let in_registry = scanmap::find(&registry, from).is_some();
-        let row = swap_row(&fresh, id, from);
-        if in_registry || (row.is_none() && global && method == SwapMethod::Registry) {
-            if !global {
-                warn(
-                    self.owner,
-                    "このキーはレジストリで入れ替わっている。全体（Global）を選んで変える。",
-                );
-                return false;
+        match plan_swap(fresh.doc(), id, read_scanmap(), from, to, method) {
+            SwapPlan::Nothing => false,
+            SwapPlan::Refuse(reason) => {
+                warn(self.owner, reason);
+                false
             }
-            if from == to {
-                if !in_registry {
-                    return false;
+            SwapPlan::Registry(entries) => {
+                match write_scanmap(self.owner, &entries) {
+                    Ok(()) => info(
+                        self.owner,
+                        "レジストリに書いた。Windows を再起動すると効く。",
+                    ),
+                    Err(e) => warn(self.owner, &e),
                 }
-                scanmap::remove(&mut registry, from);
-            } else if !scanmap::writable(from) || !scanmap::writable(to) {
-                warn(self.owner, "このキーはレジストリでは入れ替えられない。");
-                return false;
-            } else {
-                scanmap::set(&mut registry, from, Some(to));
+                false
             }
-            match write_scanmap(self.owner, &registry) {
-                Ok(()) => info(
-                    self.owner,
-                    "レジストリに書いた。Windows を再起動すると効く。",
-                ),
-                Err(e) => warn(self.owner, &e),
-            }
-            return false;
+            SwapPlan::Mayu(result) => self.finish(result),
         }
-        if from == to {
-            // 消せる入替が無ければ、選ぶのをやめただけ
-            if let Some(row) = row.filter(|r| r.own && r.editable) {
-                return self.finish(keytable::remove(fresh.doc(), &row));
-            }
-            return false;
-        }
-        let rhs = config.key_name(looked(config, to));
-        let result = match row {
-            Some(row) if !row.editable => {
-                warn(
-                    self.owner,
-                    "このキーの割り当ては、画面では変えられない。`.mayu` を直接編集する。",
-                );
-                return false;
-            }
-            Some(row) => keytable::update(fresh.doc(), id, Tab::Swap, &row, &rhs, &row.comment),
-            None => {
-                let (lhs, method) = if global && method != SwapMethod::Keymap {
-                    (config.key_name(from), Method::Subst)
-                } else {
-                    (config.key_name(looked(config, from)), Method::Keymap)
-                };
-                keytable::add(fresh.doc(), id, Tab::Swap, &lhs, &rhs, "", method, false)
-            }
-        };
-        self.finish(result)
     }
 
     /// 「追加」。
@@ -1518,5 +1548,342 @@ mod tests {
     fn a_key_of_two_scan_codes_is_not_captured() {
         let pause = Key::plain(0x1d).concat(Key::plain(0x45)).unwrap();
         assert_eq!(pack(pause), None);
+    }
+
+    // ---- 絵で選んだ入替の書き先（plan_swap） ----
+
+    use std::path::Path;
+
+    use crate::config::parser::load_str_traced;
+
+    const KEYS: &str = "def key A = 0x1e
+def key B = 0x30
+def key H = 0x23
+def key Pause = E1-0x1d 0x45
+";
+    const A: Key = Key::plain(0x1e);
+    const B: Key = Key::plain(0x30);
+    const H: Key = Key::plain(0x23);
+    const GLOBAL: KeymapId = KeymapId(0);
+
+    /// `def key Pause = E1-0x1d 0x45`（スキャンコードが 2 つ）。
+    fn pause() -> Key {
+        Key::new(ScanPrefix::E1, 0x1d)
+            .concat(Key::plain(0x45))
+            .unwrap()
+    }
+
+    /// 読み込んだ設定一式。
+    struct Loaded {
+        config: Config,
+        trace: Trace,
+        files: HashMap<PathBuf, String>,
+        root: PathBuf,
+    }
+
+    impl Loaded {
+        fn doc(&self) -> Doc<'_> {
+            Doc {
+                config: &self.config,
+                trace: &self.trace,
+                files: &self.files,
+                root: &self.root,
+            }
+        }
+
+        fn id(&self, name: &str) -> KeymapId {
+            KeymapId(
+                self.config
+                    .keymaps
+                    .iter()
+                    .position(|k| k.name == name)
+                    .unwrap(),
+            )
+        }
+    }
+
+    /// [`KEYS`] の後ろに `body` を続けた `t.mayu` を読む。
+    fn loaded(body: &str) -> Loaded {
+        reloaded(format!("{KEYS}{body}"))
+    }
+
+    fn reloaded(src: String) -> Loaded {
+        let (config, trace) = load_str_traced(&src, "t.mayu", Path::new(".")).unwrap();
+        Loaded {
+            config,
+            trace,
+            files: HashMap::from([(PathBuf::from("t.mayu"), src)]),
+            root: PathBuf::from("t.mayu"),
+        }
+    }
+
+    /// `.mayu` を書き換えた後の、`scope` の「キー入替」の表（左辺, 右辺, 場所）。
+    fn swaps_after(plan: SwapPlan, scope: &str) -> Vec<(String, String, String)> {
+        let SwapPlan::Mayu(Ok(edits)) = plan else {
+            panic!("`.mayu` を書き換えない: {plan:?}");
+        };
+        let [(_, text)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        let l = reloaded(text.clone());
+        keytable::rows(l.doc(), l.id(scope), Tab::Swap)
+            .into_iter()
+            .map(|r| (r.lhs, r.rhs, r.place))
+            .collect()
+    }
+
+    fn t(lhs: &str, rhs: &str, place: &str) -> (String, String, String) {
+        (lhs.to_string(), rhs.to_string(), place.to_string())
+    }
+
+    const fn entry(from: Key, to: Key) -> Entry {
+        Entry { from, to: Some(to) }
+    }
+
+    const APP: &str = "keymap Global
+window App /app/ : Global
+";
+
+    #[test]
+    fn a_new_swap_in_global_is_written_as_def_subst() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, B, SwapMethod::Subst);
+        assert_eq!(swaps_after(plan, "Global"), [t("A", "B", "def subst")]);
+    }
+
+    #[test]
+    fn a_new_swap_in_global_with_the_keymap_method_is_written_in_the_keymap() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, B, SwapMethod::Keymap);
+        assert_eq!(swaps_after(plan, "Global"), [t("A", "B", "Global")]);
+    }
+
+    #[test]
+    fn a_new_swap_in_an_app_is_written_in_its_keymap_whatever_the_method() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), l.id("App"), vec![], A, B, SwapMethod::Subst);
+        assert_eq!(swaps_after(plan, "App"), [t("A", "B", "App")]);
+    }
+
+    #[test]
+    fn the_registry_method_in_an_app_is_written_in_its_keymap() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), l.id("App"), vec![], A, B, SwapMethod::Registry);
+        assert_eq!(swaps_after(plan, "App"), [t("A", "B", "App")]);
+    }
+
+    #[test]
+    fn an_existing_def_subst_is_rewritten_whatever_the_method() {
+        // def subst *A = *B
+        let l = loaded("def subst *A = *B\nkeymap Global\n");
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, H, SwapMethod::Keymap);
+        assert_eq!(swaps_after(plan, "Global"), [t("A", "H", "def subst")]);
+    }
+
+    #[test]
+    fn an_existing_swap_in_the_keymap_is_rewritten_whatever_the_method() {
+        // key *A = *B
+        let l = loaded("keymap Global\n key *A = *B\n");
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, H, SwapMethod::Subst);
+        assert_eq!(swaps_after(plan, "Global"), [t("A", "H", "Global")]);
+    }
+
+    #[test]
+    fn the_same_key_removes_the_swap() {
+        // def subst *A = *B
+        let l = loaded("def subst *A = *B\nkeymap Global\n");
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, A, SwapMethod::Subst);
+        assert_eq!(swaps_after(plan, "Global"), []);
+    }
+
+    #[test]
+    fn the_same_key_without_a_swap_does_nothing() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, A, SwapMethod::Subst);
+        assert_eq!(plan, SwapPlan::Nothing);
+    }
+
+    #[test]
+    fn the_same_key_in_an_app_does_not_remove_the_def_subst() {
+        // def subst *A = *B（アプリからは読み取り専用）
+        let l = loaded(&format!("def subst *A = *B\n{APP}"));
+        let plan = plan_swap(l.doc(), l.id("App"), vec![], A, A, SwapMethod::Keymap);
+        assert_eq!(plan, SwapPlan::Nothing);
+    }
+
+    #[test]
+    fn a_key_under_def_subst_is_swapped_in_an_app_as_the_key_after_def_subst() {
+        // def subst *A = *B（アプリからは読み取り専用）。アプリで物理キー A を H にするには、B を H にする
+        let l = loaded(&format!(
+            "def subst *A = *B
+{APP}"
+        ));
+        let plan = plan_swap(l.doc(), l.id("App"), vec![], A, H, SwapMethod::Keymap);
+        assert_eq!(
+            swaps_after(plan, "App"),
+            [t("B", "H", "App"), t("A", "B", "def subst")]
+        );
+    }
+
+    #[test]
+    fn the_target_written_to_mayu_is_the_key_after_def_subst() {
+        // def subst *B = *H: 物理キー B を押すと H が出る。A の入替先に物理キー B を選ぶと H と書く
+        let l = loaded("def subst *B = *H\nkeymap Global\n");
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, B, SwapMethod::Keymap);
+        assert_eq!(
+            swaps_after(plan, "Global"),
+            [t("A", "H", "Global"), t("B", "H", "def subst")]
+        );
+    }
+
+    #[test]
+    fn a_new_swap_with_the_registry_method_is_added_to_the_registry() {
+        let l = loaded(APP);
+        let plan = plan_swap(
+            l.doc(),
+            GLOBAL,
+            vec![entry(H, A)],
+            A,
+            B,
+            SwapMethod::Registry,
+        );
+        assert_eq!(plan, SwapPlan::Registry(vec![entry(H, A), entry(A, B)]));
+    }
+
+    #[test]
+    fn a_swap_in_the_registry_is_changed_there_whatever_the_method() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![entry(A, B)], A, H, SwapMethod::Subst);
+        assert_eq!(plan, SwapPlan::Registry(vec![entry(A, H)]));
+    }
+
+    #[test]
+    fn the_same_key_removes_the_swap_in_the_registry() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![entry(A, B)], A, A, SwapMethod::Subst);
+        assert_eq!(plan, SwapPlan::Registry(vec![]));
+    }
+
+    #[test]
+    fn the_same_key_with_the_registry_method_and_no_swap_does_nothing() {
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, A, SwapMethod::Registry);
+        assert_eq!(plan, SwapPlan::Nothing);
+    }
+
+    #[test]
+    fn a_swap_in_the_registry_cannot_be_changed_from_an_app() {
+        let l = loaded(APP);
+        let plan = plan_swap(
+            l.doc(),
+            l.id("App"),
+            vec![entry(A, B)],
+            A,
+            H,
+            SwapMethod::Keymap,
+        );
+        assert_eq!(plan, SwapPlan::Refuse(REGISTRY_ONLY_IN_GLOBAL));
+    }
+
+    #[test]
+    fn a_key_of_two_scan_codes_cannot_go_to_the_registry() {
+        // def key Pause = E1-0x1d 0x45
+        let l = loaded(APP);
+        let plan = plan_swap(l.doc(), GLOBAL, vec![], A, pause(), SwapMethod::Registry);
+        assert_eq!(plan, SwapPlan::Refuse(NOT_WRITABLE_TO_REGISTRY));
+    }
+
+    // ---- ファイルへの書き込み（apply。Medium） ----
+
+    /// 一時フォルダに `name` の `.mayu` を書き、それを最初に読む設定にする。
+    fn source_in_temp(tag: &str, name: &str, bytes: &[u8]) -> (PathBuf, Source) {
+        let dir = std::env::temp_dir().join(format!("newmayu-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join(name);
+        std::fs::write(&root, bytes).unwrap();
+        let source = Source {
+            root,
+            root_in_setting: true,
+            symbols: Vec::new(),
+        };
+        (dir, source)
+    }
+
+    #[test]
+    fn apply_writes_the_edits_to_the_files() {
+        let (dir, source) = source_in_temp("apply-write", "top.mayu", KEYS.as_bytes());
+        let after = format!("{KEYS}key A = B\n");
+        let r = apply(&source, &vec![(source.root.clone(), after.clone())]);
+        let written = std::fs::read_to_string(&source.root);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(r, Ok(()));
+        assert_eq!(written.unwrap(), after);
+    }
+
+    #[test]
+    fn apply_restores_the_file_when_the_setting_cannot_be_read() {
+        let (dir, source) = source_in_temp("apply-restore", "top.mayu", KEYS.as_bytes());
+        // Z は def key に無い
+        let r = apply(
+            &source,
+            &vec![(source.root.clone(), format!("{KEYS}key Z = B\n"))],
+        );
+        let written = std::fs::read_to_string(&source.root);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.unwrap_err().contains("元に戻した"));
+        assert_eq!(written.unwrap(), KEYS);
+    }
+
+    #[test]
+    fn apply_removes_a_new_file_when_the_setting_cannot_be_read() {
+        let (dir, source) = source_in_temp("apply-new", "top.mayu", KEYS.as_bytes());
+        let app = dir.join("app.mayu");
+        // Z は def key に無い
+        let r = apply(
+            &source,
+            &vec![
+                (app.clone(), "key Z = B\n".to_string()),
+                (source.root.clone(), format!("{KEYS}include \"app.mayu\"\n")),
+            ],
+        );
+        let (exists, written) = (app.exists(), std::fs::read_to_string(&source.root));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.is_err());
+        assert!(!exists);
+        assert_eq!(written.unwrap(), KEYS);
+    }
+
+    #[test]
+    fn apply_keeps_the_encoding_of_the_file() {
+        // 「# あ」を Shift_JIS で書いたファイル
+        let mut before = b"# \x82\xa0\n".to_vec();
+        before.extend_from_slice(KEYS.as_bytes());
+        let (dir, source) = source_in_temp("apply-sjis", "top.mayu", &before);
+        let r = apply(
+            &source,
+            &vec![(source.root.clone(), format!("# あい\n{KEYS}"))],
+        );
+        let written = std::fs::read(&source.root);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(r, Ok(()));
+        let mut after = b"# \x82\xa0\x82\xa2\n".to_vec();
+        after.extend_from_slice(KEYS.as_bytes());
+        assert_eq!(written.unwrap(), after);
+    }
+
+    #[test]
+    fn apply_writes_nothing_when_a_character_is_not_in_the_encoding_of_the_file() {
+        // 「# あ」を Shift_JIS で書いたファイルに、Shift_JIS に無い文字を書こうとする
+        let mut before = b"# \x82\xa0\n".to_vec();
+        before.extend_from_slice(KEYS.as_bytes());
+        let (dir, source) = source_in_temp("apply-unencodable", "top.mayu", &before);
+        let r = apply(
+            &source,
+            &vec![(source.root.clone(), format!("# \u{1F600}\n{KEYS}"))],
+        );
+        let written = std::fs::read(&source.root);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.unwrap_err().contains("書けない文字"));
+        assert_eq!(written.unwrap(), before);
     }
 }

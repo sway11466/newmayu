@@ -337,6 +337,7 @@ pub struct Picture<'a> {
 }
 
 /// 説明の下に出す案内。手順 2 つと、いまどちらか。
+#[derive(Debug, PartialEq, Eq)]
 pub struct Guide {
     /// 手順の文。
     pub steps: [String; 2],
@@ -806,6 +807,7 @@ fn table_tab(tab: usize) -> Tab {
 }
 
 /// クリックやキーの結果、窓がすること。
+#[derive(Debug, PartialEq, Eq)]
 enum Act {
     Nothing,
     /// 入替先を選び始める。
@@ -814,6 +816,95 @@ enum Act {
     Cancel,
     /// 入替を決める（入れ替える物理キー, 入替先の物理キー。同じなら入替を消す）。
     Swap(Key, Key),
+}
+
+/// 絵をクリックした。`hit` はクリックした所のキー（[`CapScene`] の添字）。
+/// `pending` は入替先を選んでいる間の記録、`picked` は入れ替えるキー。
+fn click(
+    pending: &mut Option<Recorder>,
+    picked: &mut Option<usize>,
+    scene: &[CapScene],
+    hit: Option<usize>,
+) -> Act {
+    match (pending.take(), *picked, hit) {
+        (Some(_), Some(from), Some(to)) => {
+            *picked = None;
+            Act::Swap(scene[from].key, scene[to].key)
+        }
+        (Some(_), _, _) => {
+            *picked = None;
+            Act::Cancel
+        }
+        (None, _, Some(i)) => {
+            *picked = Some(i);
+            // 押した物理キーを知りたいので、`def subst` は当てない
+            *pending = Some(Recorder::new(true, false));
+            Act::Start
+        }
+        (None, _, None) => {
+            *picked = None;
+            Act::Nothing
+        }
+    }
+}
+
+/// 入替先を選んでいる間に、キーを渡した結果。
+fn settle(
+    pending: &mut Option<Recorder>,
+    picked: &mut Option<usize>,
+    scene: &[CapScene],
+    outcome: Outcome,
+) -> Act {
+    match outcome {
+        Outcome::Nothing => Act::Nothing,
+        Outcome::Changed => {
+            let to = pending
+                .take()
+                .and_then(|r| r.strokes().first().map(|s| s.key));
+            let from = picked.take().and_then(|i| scene.get(i));
+            match (from, to) {
+                (Some(from), Some(to)) => Act::Swap(from.key, to),
+                _ => Act::Cancel,
+            }
+        }
+        Outcome::Confirm | Outcome::Cancel => {
+            *pending = None;
+            *picked = None;
+            Act::Cancel
+        }
+    }
+}
+
+/// 説明の下に出す案内。`busy` は書いている間、`source` は入替先を選んでいる間の、入れ替えるキー。
+fn guide(busy: bool, source: Option<&CapScene>) -> Guide {
+    if busy {
+        return Guide {
+            steps: [
+                "入れ替えるキーをクリック".to_string(),
+                "入替先のキーを選ぶ".to_string(),
+            ],
+            now: usize::MAX,
+            hint: "書き込んでいる…".to_string(),
+        };
+    }
+    match source {
+        Some(cap) => Guide {
+            steps: [
+                format!("入れ替えるキー: 「{}」", cap.legend),
+                "入替先のキーをクリックするか、押す".to_string(),
+            ],
+            now: 1,
+            hint: "（同じキーで消す。Esc の長押しでやめる）".to_string(),
+        },
+        None => Guide {
+            steps: [
+                "入れ替えるキーをクリック".to_string(),
+                "入替先のキーを選ぶ".to_string(),
+            ],
+            now: 0,
+            hint: String::new(),
+        },
+    }
 }
 
 impl View {
@@ -849,81 +940,22 @@ impl View {
             return Act::Nothing;
         }
         let hit = self.hit(p);
-        match (self.pending.take(), self.picked, hit) {
-            (Some(_), Some(from), Some(to)) => {
-                self.picked = None;
-                Act::Swap(self.scene[from].key, self.scene[to].key)
-            }
-            (Some(_), _, _) => {
-                self.picked = None;
-                Act::Cancel
-            }
-            (None, _, Some(i)) => {
-                self.picked = Some(i);
-                // 押した物理キーを知りたいので、`def subst` は当てない
-                self.pending = Some(Recorder::new(true, false));
-                Act::Start
-            }
-            (None, _, None) => {
-                self.picked = None;
-                Act::Nothing
-            }
-        }
+        click(&mut self.pending, &mut self.picked, &self.scene, hit)
     }
 
     /// 入替先を選んでいる間に、キーを渡した結果。
     fn settle(&mut self, outcome: Outcome) -> Act {
-        match outcome {
-            Outcome::Nothing => Act::Nothing,
-            Outcome::Changed => {
-                let to = self
-                    .pending
-                    .take()
-                    .and_then(|r| r.strokes().first().map(|s| s.key));
-                let from = self.picked.take().and_then(|i| self.scene.get(i));
-                match (from, to) {
-                    (Some(from), Some(to)) => Act::Swap(from.key, to),
-                    _ => Act::Cancel,
-                }
-            }
-            Outcome::Confirm | Outcome::Cancel => {
-                self.pending = None;
-                self.picked = None;
-                Act::Cancel
-            }
-        }
+        settle(&mut self.pending, &mut self.picked, &self.scene, outcome)
     }
 
     /// 説明の下に出す案内。
     fn guide(&self) -> Guide {
-        if self.busy {
-            return Guide {
-                steps: [
-                    "入れ替えるキーをクリック".to_string(),
-                    "入替先のキーを選ぶ".to_string(),
-                ],
-                now: usize::MAX,
-                hint: "書き込んでいる…".to_string(),
-            };
-        }
-        match (&self.pending, self.picked.and_then(|i| self.scene.get(i))) {
-            (Some(_), Some(cap)) => Guide {
-                steps: [
-                    format!("入れ替えるキー: 「{}」", cap.legend),
-                    "入替先のキーをクリックするか、押す".to_string(),
-                ],
-                now: 1,
-                hint: "（同じキーで消す。Esc の長押しでやめる）".to_string(),
-            },
-            _ => Guide {
-                steps: [
-                    "入れ替えるキーをクリック".to_string(),
-                    "入替先のキーを選ぶ".to_string(),
-                ],
-                now: 0,
-                hint: String::new(),
-            },
-        }
+        let source = self
+            .pending
+            .as_ref()
+            .and(self.picked)
+            .and_then(|i| self.scene.get(i));
+        guide(self.busy, source)
     }
 
     /// 選んでいるキーマップの名前。
@@ -1772,4 +1804,169 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     }
     // SAFETY: 既定の処理に渡す。
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parser::load_str;
+    use crate::engine::Input;
+
+    const A: Key = Key::plain(0x1e);
+    const B: Key = Key::plain(0x30);
+    const H: Key = Key::plain(0x23);
+
+    fn cap(key: Key, legend: &'static str) -> CapScene {
+        CapScene {
+            rect: Rect::new(0, 0, 4, 4),
+            extra: None,
+            key,
+            legend,
+            shown: Shown::Itself,
+            origin: None,
+            tone: Tone::Plain,
+        }
+    }
+
+    /// 絵のキー。添字 0 が A、1 が B。
+    fn scene() -> Vec<CapScene> {
+        vec![cap(A, "A"), cap(B, "B")]
+    }
+
+    /// 入替先を選んでいる間の記録。
+    fn recorder() -> Option<Recorder> {
+        Some(Recorder::new(true, false))
+    }
+
+    /// H を押した記録。
+    fn recorder_with_h() -> Option<Recorder> {
+        let config = load_str("def key H = 0x23", "t", Path::new(".")).unwrap();
+        let mut r = Recorder::new(true, false);
+        r.feed(&config, config.keymap(KeymapId(0)), Input::down(H), 0);
+        Some(r)
+    }
+
+    #[test]
+    fn clicking_a_key_starts_choosing_its_target() {
+        let (mut pending, mut picked) = (None, None);
+        let act = click(&mut pending, &mut picked, &scene(), Some(0));
+        assert_eq!(act, Act::Start);
+        assert_eq!(picked, Some(0));
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn clicking_outside_the_keys_does_nothing() {
+        let (mut pending, mut picked) = (None, Some(0));
+        let act = click(&mut pending, &mut picked, &scene(), None);
+        assert_eq!(act, Act::Nothing);
+        assert_eq!(picked, None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn clicking_another_key_while_choosing_swaps_the_two() {
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = click(&mut pending, &mut picked, &scene(), Some(1));
+        assert_eq!(act, Act::Swap(A, B));
+        assert_eq!(picked, None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn clicking_the_same_key_while_choosing_swaps_it_with_itself() {
+        // 同じキーへの入替は、入替を消す合図
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = click(&mut pending, &mut picked, &scene(), Some(0));
+        assert_eq!(act, Act::Swap(A, A));
+    }
+
+    #[test]
+    fn clicking_outside_the_keys_while_choosing_cancels() {
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = click(&mut pending, &mut picked, &scene(), None);
+        assert_eq!(act, Act::Cancel);
+        assert_eq!(picked, None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn a_pressed_key_while_choosing_is_the_target() {
+        let (mut pending, mut picked) = (recorder_with_h(), Some(0));
+        let act = settle(&mut pending, &mut picked, &scene(), Outcome::Changed);
+        assert_eq!(act, Act::Swap(A, H));
+        assert_eq!(picked, None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn a_change_without_a_recorded_key_cancels() {
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = settle(&mut pending, &mut picked, &scene(), Outcome::Changed);
+        assert_eq!(act, Act::Cancel);
+    }
+
+    #[test]
+    fn a_long_press_of_escape_cancels_choosing() {
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = settle(&mut pending, &mut picked, &scene(), Outcome::Cancel);
+        assert_eq!(act, Act::Cancel);
+        assert_eq!(picked, None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn a_long_press_of_enter_cancels_choosing() {
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = settle(&mut pending, &mut picked, &scene(), Outcome::Confirm);
+        assert_eq!(act, Act::Cancel);
+        assert_eq!(picked, None);
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    fn a_key_that_changes_nothing_keeps_choosing() {
+        let (mut pending, mut picked) = (recorder(), Some(0));
+        let act = settle(&mut pending, &mut picked, &scene(), Outcome::Nothing);
+        assert_eq!(act, Act::Nothing);
+        assert_eq!(picked, Some(0));
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn guide_starts_at_the_first_step() {
+        assert_eq!(
+            guide(false, None),
+            Guide {
+                steps: [
+                    "入れ替えるキーをクリック".to_string(),
+                    "入替先のキーを選ぶ".to_string()
+                ],
+                now: 0,
+                hint: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn guide_names_the_key_while_choosing_its_target() {
+        assert_eq!(
+            guide(false, Some(&cap(A, "A"))),
+            Guide {
+                steps: [
+                    "入れ替えるキー: 「A」".to_string(),
+                    "入替先のキーをクリックするか、押す".to_string()
+                ],
+                now: 1,
+                hint: "（同じキーで消す。Esc の長押しでやめる）".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn guide_shows_no_step_while_writing() {
+        let g = guide(true, Some(&cap(A, "A")));
+        assert_eq!(g.now, usize::MAX);
+        assert_eq!(g.hint, "書き込んでいる…");
+    }
 }
