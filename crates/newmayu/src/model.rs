@@ -278,7 +278,8 @@ impl EdgeSpec {
     }
 }
 
-/// 鍵の状態で決まる割当修飾。割付の左辺にだけ書ける（出力キーには付かない）。
+/// 鍵の状態で決まる割当修飾。割付の左辺のほか、`keyseq` と `def subst` の右辺のキー、
+/// `&EditNextModifier` の引数にも書ける。
 /// yamy の `m_currentLock` に当たる（`R-` だけは入力ごとにエンジンが決める）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LockMod {
@@ -459,7 +460,7 @@ pub enum WindowOp {
 /// `window` 文の窓の条件（yamy の `Keymap::doesSameWindow`）。
 ///
 /// 照合する相手は、フック DLL がフォーカス窓から親をたどって作る 2 本の文字列:
-/// クラス名の列 `exe名:クラス:…:クラス` と、タイトルの列（同じ順）。
+/// クラス名の列 `exeのフルパス:クラス:…:クラス`（根から順）と、タイトルの列（同じく exe のフルパスから同じ順）。
 /// 正規表現は大文字小文字を区別せず、文字列のどこかに一致すればよい。
 #[derive(Clone, Debug)]
 pub struct WindowMatch {
@@ -1173,7 +1174,7 @@ impl Keymap {
     }
 
     /// このキーマップ内だけで割付を探す（親は見ない。yamy の `Keymap::searchAssignment`）。
-    /// 同じ組に複数当たるときは先に書かれたものを返す。
+    /// 同じ組に複数当たるときは後に書かれたものを返す（[`Keymap::assign`] が先頭に挿入する）。
     pub fn search(
         &self,
         key: Key,
@@ -1196,7 +1197,7 @@ pub struct Config {
     /// `def mod Control = LControl RControl`。出力側で修飾を押す／離すときに使う物理キー。
     /// Shift / Alt / Control / Windows のみ。Mod0〜9 は出力されない。
     pub def_mods: [Vec<Key>; BasicMod::ALL.len()],
-    /// `def sync = SCANCODE`。`&Sync` で出す同期キー。無ければ `&Sync` は何もしない。
+    /// `def sync = SCANCODE`。`&Sync` で出す同期キー。無ければ `&Sync` は修飾を揃えるだけで、同期キーを出さず待たない。
     pub sync: Option<Key>,
     /// `def subst`。キーマップに関係なく全体で 1 つ。照合する順（後に書いたものが先）に並ぶ。
     pub substs: Vec<Subst>,

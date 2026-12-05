@@ -12,7 +12,7 @@
 //!
 //! - 上: キーマップの選択、区画（真ん中の区画・テンキー）の有無。標準の部品
 //! - 中: キーボードの絵。自前で描く
-//! - 下: マウスを載せたキー・クリックしたキーの説明（項目ごとの欄）、案内の 1 行、ボタン
+//! - 下: マウスを載せたキー・クリックしたキーの説明（項目ごとの欄）。案内の 1 行は絵のすぐ上
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -168,7 +168,7 @@ fn scale(v: i32, dpi: u32) -> i32 {
 
 /// 一番上の、ページを切り替えるタブの段の高さ。
 const TAB_H: i32 = 26;
-/// 表のページの下に並ぶボタンの幅と間。
+/// ボタンの幅（「アプリを追加」も同じ）と、表のページの下に並ぶボタンの間。
 const BUTTON_W: i32 = 96;
 const BUTTON_GAP: i32 = 8;
 
@@ -181,7 +181,7 @@ const BELOW: i32 = DETAIL_GAP + DETAIL_H + GAP;
 /// 絵の上の端から、その上の区切りの間の下の端まで（案内の行）。
 const ABOVE: i32 = GUIDE_H + GAP;
 
-/// 絵の左上（クライアント座標）。「ショートカット」の表も同じ所に置く。
+/// 絵の左上（クライアント座標）。「ショートカット」の表も左の端はここに揃える。
 fn picture_origin(dpi: u32) -> (i32, i32) {
     (
         scale(MARGIN, dpi),
@@ -332,11 +332,11 @@ pub struct Picture<'a> {
     pub choosing: bool,
     /// 入替を書いている。絵を薄くする。
     pub busy: bool,
-    /// 説明の下に出す案内。
+    /// 絵のすぐ上に出す案内。
     pub guide: &'a Guide,
 }
 
-/// 説明の下に出す案内。手順 2 つと、いまどちらか。
+/// 絵のすぐ上に出す案内。手順 2 つと、いまどちらか。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Guide {
     /// 手順の文。
@@ -723,7 +723,7 @@ const TAB_NAMES: [PCWSTR; 2] = [w!("キー入替"), w!("ショートカット")]
 const TIMER_ID: usize = 1;
 /// 入替を書いた後、読み直した設定が届かないときに絵を戻すタイマー。
 const TIMER_BUSY: usize = 2;
-/// 表のページの部品。
+/// 表のページの部品と、両方のページに出す「アプリを追加」。
 const ID_LIST: usize = 201;
 const ID_ADD: usize = 202;
 const ID_EDIT: usize = 203;
@@ -785,14 +785,14 @@ struct View {
     picked: Option<usize>,
     /// ページを切り替えるタブ。
     tabs: HWND,
-    /// 出しているページ。0 はキー入替（絵と表）、1 はショートカット。
+    /// 出しているページ。0 はキー入替（絵）、1 はショートカット（表）。
     tab: usize,
     /// 入替先を選んでいる間の、押したキーの記録。入れ替えるキーは `picked`。
     pending: Option<Recorder>,
     /// 入替を書いている・読み直した設定を待っている。その間は絵を薄くして、押せなくする
     /// （書く前の絵が一度出ないように）。
     busy: bool,
-    /// 表のページの表と、下のボタン。
+    /// 表のページの表と、下のボタン。[`APP_BUTTON`] の「アプリを追加」は両方のページで上に出す。
     list: HWND,
     buttons: [HWND; 4],
     /// 表に出している行。
@@ -875,7 +875,7 @@ fn settle(
     }
 }
 
-/// 説明の下に出す案内。`busy` は書いている間、`source` は入替先を選んでいる間の、入れ替えるキー。
+/// 絵のすぐ上に出す案内。`busy` は書いている間、`source` は入替先を選んでいる間の、入れ替えるキー。
 fn guide(busy: bool, source: Option<&CapScene>) -> Guide {
     if busy {
         return Guide {
@@ -948,7 +948,7 @@ impl View {
         settle(&mut self.pending, &mut self.picked, &self.scene, outcome)
     }
 
-    /// 説明の下に出す案内。
+    /// 絵のすぐ上に出す案内。
     fn guide(&self) -> Guide {
         let source = self
             .pending
@@ -1542,7 +1542,7 @@ fn on_paint(hwnd: HWND) {
             let size = v.layout.size(v.show);
             let (cw, ch) = client_size(size, v.dpi);
             if v.tab != 0 {
-                // 「ショートカット」。部品の無い所を塗るだけ
+                // 「ショートカット」。部品の無い所を塗り、対象の段の下に区切りの線を引く
                 let all = RECT {
                     left: 0,
                     top: 0,

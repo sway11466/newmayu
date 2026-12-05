@@ -70,7 +70,7 @@ pub fn head(text: &str, line: usize) -> Option<String> {
         .map(|w| w.to_ascii_lowercase())
 }
 
-/// 文の左辺（`key` / `def subst` と `=` の間）。
+/// 文の左辺（`key` / `def` とその次の 1 語（`def subst` など）と、`=` の間）。
 pub fn lhs(text: &str, line: usize) -> Option<String> {
     let lines = split(text);
     let r = range(&lines, line)?;
@@ -120,8 +120,6 @@ pub fn comment(text: &str, line: usize) -> String {
     }
 }
 
-/// 文の右辺を `new_rhs` に替える。左辺・字下げ・コメントはそのまま。コメントの桁もなるべく保つ。
-/// 続きの行のある文は 1 行にまとまる。`=` が先頭の行に無い文は扱わない（`None`）。
 /// `key` 文の左辺を替える。`=` が文の最初の行に無い文と、`key` 以外の文は `None`。
 pub fn set_lhs(text: &str, line: usize, new_lhs: &str) -> Option<String> {
     let lines = split(text);
@@ -147,6 +145,8 @@ pub fn set_lhs(text: &str, line: usize, new_lhs: &str) -> Option<String> {
     Some(replace(&lines, (r.0, r.0), &new_line))
 }
 
+/// 文の右辺を `new_rhs` に替える。左辺・字下げ・コメントはそのまま。コメントの桁もなるべく保つ。
+/// 続きの行のある文は 1 行にまとまる。`=` が先頭の行に無い文は扱わない（`None`）。
 pub fn set_rhs(text: &str, line: usize, new_rhs: &str) -> Option<String> {
     let lines = split(text);
     let r = range(&lines, line)?;

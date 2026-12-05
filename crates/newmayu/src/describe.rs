@@ -167,7 +167,6 @@ pub fn modified_key_text(name: &str, mods: ModSpec, edge: EdgeSpec, locks: LockS
     format!("{}{name}", YamyMod::of(mods, edge, locks).text())
 }
 
-/// 文字列の引数（yamy の `tstringq`）。`"` で囲み、制御文字などを `\` で書く。
 /// 文字列の引数。`$名前` はそのまま書く。
 fn str_arg(a: &StrArg) -> String {
     match a {
@@ -178,6 +177,7 @@ fn str_arg(a: &StrArg) -> String {
     }
 }
 
+/// 文字列の引数（yamy の `tstringq`）。`"` で囲み、制御文字などを `\` で書く。
 pub fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -518,7 +518,7 @@ fn mod_type_name(m: BasicMod) -> &'static str {
     }
 }
 
-/// 割付・event を照合する組（yamy の `ModifiedKey`。キーは名前で持つ）。
+/// 割付・event を照合する組（yamy の `ModifiedKey`。キーは物理キー（スキャンコードの列）で持つ）。
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Bound {
     Key(crate::model::Key, YamyMod),
@@ -839,7 +839,7 @@ mod tests {
                 " event prefixed\t= &Sync ",
                 "",
                 "window Global ( /.*/ || /.*/ ) = &OtherWindowClass ",
-                // B は W で出したので出さない。A の後に B の順
+                // B は W で出したので出さない。mod の行は最初のキーマップ（W）だけ
                 " key C-A\t= B ",
                 "",
                 "",
@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_functions_are_written_with_their_arguments() {
+    fn other_functions_are_written_with_their_arguments_if_any() {
         assert_eq!(t(&Action::Keymap(KeymapId(1))), "&Keymap(Sub) ");
         assert_eq!(
             t(&Action::Variable { mag: 10, inc: -1 }),
@@ -1084,7 +1084,7 @@ mod tests {
     }
 
     #[test]
-    fn post_message_destination_is_written_by_name() {
+    fn post_message_destination_is_written_by_name_or_number() {
         assert_eq!(
             post_to(ToWindow::Itself),
             "&PostMessage(toItself, 16, 0, 0) "

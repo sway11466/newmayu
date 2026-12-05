@@ -1,4 +1,4 @@
-//! Win32 との結線。`unsafe` はこのモジュールに閉じ込める。
+//! キーの入出力の Win32 との結線。
 //!
 //! - フックから届く `KBDLLHOOKSTRUCT` を [`Input`] に直す
 //! - [`Output`] を `SendInput` に流す

@@ -831,7 +831,7 @@ struct Form {
     rhs: String,
     comment: String,
     method: Method,
-    /// 左辺は変えられない（既にある行の編集）。
+    /// 左辺は変えられない（既にある行の編集。ショートカットの自分の行は除く）。
     lhs_fixed: bool,
     /// 方式は変えられない。
     method_fixed: bool,
@@ -1085,7 +1085,7 @@ impl FormState<'_> {
         }
     }
 
-    /// 「一覧」。選んだキーを欄の後ろに足す。
+    /// 「一覧」。選んだキーを欄の後ろに足す（キー入替では欄のキーと入れ替える）。
     fn pick(&mut self, dlg: HWND, field: i32) {
         if self.recording.is_some() || (field == IDC_LHS && self.form.lhs_fixed) {
             return;

@@ -4,8 +4,8 @@
 //! 掛ける。OS がこの DLL を各 GUI プロセスに読み込み、そのプロセスの窓メッセージがここを通る。
 //! ここで IME の状態（オン・変換中）の変化と、フォーカスの移動、`&Sync` の同期キーの到着を見つけ、
 //! 本体のメールスロットに通知を書く。同期キーのスキャンコードは本体が共有メモリ
-//! （`SYNC_SHARE_NAME`）に置き、最初のキー離しで読む。フォーカスの通知には、フォーカス窓から親をたどったクラス名の列
-//! （`exe名:クラス:…:クラス`）とタイトルの列を載せる（yamy の `getClassNameTitleName`）。
+//! （`SYNC_SHARE_NAME`）に置き、キー離しのたびに読む（共有メモリは最初に使うときに開く）。フォーカスの通知には、フォーカス窓から親をたどったクラス名の列
+//! （`exeのフルパス:クラス:…:クラス`）とタイトルの列を載せる（yamy の `getClassNameTitleName`）。
 //! 変換中は `WM_IME_STARTCOMPOSITION` / `WM_IME_ENDCOMPOSITION` で取る（yamy と同じ）ほか、TSF だけで
 //! IME を使うアプリのために、`WH_GETMESSAGE` のたびにそのスレッドの TSF に変換があるかを見る（yamy に無い）。
 //! 本体からの命令（`&Recenter`・`&WindowIdentify`・`&SetImeStatus`・`&SetImeString`）は登録メッセージで届き、`WH_GETMESSAGE` で受ける。
@@ -456,8 +456,8 @@ fn notify_name(hwnd: HWND, kind: Kind, cause: u32) {
 /// 窓の親を根までたどる深さの上限。
 const MAX_DEPTH: usize = 32;
 
-/// クラス名の列 `exe名:クラス:…:クラス` とタイトルの列を UTF-8 で作る。戻り値は各長さ。
-/// 根（exe 名）から順に `:` で繋ぎ、最後がフォーカス窓。メニュー中は末尾に `MENU` を足す。
+/// クラス名の列 `exeのフルパス:クラス:…:クラス` とタイトルの列を UTF-8 で作る。戻り値は各長さ。
+/// 根（exe のフルパス）から順に `:` で繋ぎ、最後が `hwnd`。メニュー中は末尾に `MENU` を足す。
 fn build_names(
     hwnd: HWND,
     class: &mut [u8; MAX_NAME],

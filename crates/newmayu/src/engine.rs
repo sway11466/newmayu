@@ -157,7 +157,8 @@ pub struct Engine {
     config: Config,
     /// 前景窓に一致する `window` キーマップの列（照合順）。先頭が通常の解決の起点。
     focus: Vec<KeymapId>,
-    /// フォーカスを持つ窓。同じ窓の通知を繰り返し受けても引き直さないために覚える。
+    /// フォーカスを持つ窓。同じ窓の通知を繰り返し受けたとき（一致するキーマップも同じなら）、
+    /// `&Prefix` の途中を捨てないために覚える。
     focus_hwnd: u64,
     /// フォーカス窓のクラス名の列とタイトルの列（引数の `$WindowClassName` / `$WindowTitleName`）。
     focus_class: String,
@@ -193,8 +194,9 @@ pub struct Engine {
     /// 複数スキャンコードのキーの組み立て途中（yamy の `keyboardHandler` の `key`）。
     /// 押し・離しは最初のスキャンコードのもの。
     pending: Option<Input>,
-    /// `!!` `!!!` の修飾キーを押したときの、そのキーと修飾と鍵（yamy の `m_oneShotKey`）。
-    /// 他のキーを押したら消す。
+    /// `!!` `!!!` の修飾キーを押したときの、そのキーと修飾の状態・出力キー用の修飾・鍵
+    /// （yamy の `m_oneShotKey`）。真のモディファイヤ以外の他のキーを押したら消す
+    /// （別の `!!` `!!!` の修飾キーなら置き換わる）。
     one_shot: Option<(Key, ModState, ModSpec, LockState)>,
     /// `!!!` の修飾キーがキーリピートした回数（yamy の `m_oneShotRepeatableRepeatCount`）。
     one_shot_repeat_count: u32,
@@ -303,7 +305,6 @@ impl Engine {
         changed
     }
 
-    /// 通常の解決の起点（窓に一致するキーマップ列の先頭）。
     /// 文字列の引数を、今の値に置き換える（yamy の `StrExprArg::eval`）。
     fn eval(&self, arg: &StrArg, os: &mut dyn Os) -> String {
         match arg {
@@ -314,6 +315,7 @@ impl Engine {
         }
     }
 
+    /// 通常の解決の起点（窓に一致するキーマップ列の先頭。列が空なら `current` のまま）。
     fn root(&self) -> KeymapId {
         self.focus.first().copied().unwrap_or(self.current)
     }
@@ -1689,7 +1691,7 @@ mod tests {
         engine(config, vec![global, esc_km])
     }
 
-    /// `key A-X = ~A-H`。Alt は L_ALT、Shift は L_SHIFT
+    /// `key A-X = ~A-*H`。Alt は L_ALT、Shift は L_SHIFT
     fn alt_x_to_h() -> Engine {
         const L_ALT: Key = Key::plain(0x38);
         const L_SHIFT: Key = Key::plain(0x2a);
@@ -1832,7 +1834,7 @@ mod tests {
         assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(RIGHT)]);
         assert_eq!(e.current, GLOBAL);
         assert!(!e.is_prefix);
-        // F の離しは Global で素通し扱いになり Right は残るが、全キーが離れた時点で解放される
+        // F の離しは、前置が解けた後でも押したときの動作列で引くので、Right を離す
         assert_eq!(feed(&mut e, Input::up(F)), vec![Output::Release(RIGHT)]);
 
         // 前置が解けた後の F は素通し
@@ -2283,7 +2285,7 @@ mod tests {
     fn default_action_passes_the_physical_key_through() {
         let (mut config, mut global) = base();
         // key A = B / key C-A = &Default
-        // 子キーマップで C-A を &Default にすると、親の A→B を通らず A がそのまま出る
+        // 同じキーマップで C-A を &Default にすると、A→B を通らず A がそのまま出る
         global.assign(
             A,
             ModSpec::none(),

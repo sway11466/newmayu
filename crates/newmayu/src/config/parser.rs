@@ -33,6 +33,8 @@
 //!                                              #        | &ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)
 //!                                              #        | &MayuDialog(Log, 窓の出し方) | &LogClear
 //!                                              #        | &WindowIdentify | &InvestigateCommand | &LoadSetting(["名前"])
+//!                                              #        | &DescribeBindings | &EditNextModifier(修飾)
+//!                                              #        | &EmacsEditKillLineFunc | &EmacsEditKillLinePred(ACTION, ACTION)
 //!                                              # MODKEY の修飾には IL-（IME オン）IC-/I-（変換中）
 //!                                              # NL- CL- SL- KL-（NumLock CapsLock ScrollLock カナ）
 //!                                              # L0-〜L9-（&Toggle で切り替えるロック）も書ける
@@ -155,7 +157,7 @@ pub fn load(path: &Path, in_setting: bool, symbols: &[String]) -> Result<Config>
     loader.finish()
 }
 
-/// 文字列から読み込む（テスト用）。`include` は `dir` から探す。
+/// 文字列から読み込む（テストと、読み込みに失敗したときの空の設定に使う）。`include` は `dir` から探す。
 pub fn load_str(src: &str, name: &str, dir: &Path) -> Result<Config> {
     let mut loader = Loader::new();
     loader.homes = vec![dir.to_path_buf()];
@@ -182,7 +184,7 @@ pub fn load_str_traced(src: &str, name: &str, dir: &Path) -> Result<(Config, Tra
     Ok((loader.finish()?, trace))
 }
 
-/// 読んだ文の記録。読んだ順。画面からの編集（doc/backlog.md feature-23。yamy に無い）が、
+/// 読んだ文のうち [`StmtKind`] にあるもの（`keymap` 類・`key`・`mod`・`def subst`・`include`）の記録。読んだ順。画面からの編集（doc/backlog.md feature-23。yamy に無い）が、
 /// 割り当てがどのファイルの何行目に書かれているかを知るのに使う。
 pub type Trace = Vec<Stmt>;
 
@@ -322,7 +324,7 @@ struct Loader {
 }
 
 /// 関数の前に修飾が書かれていたら、その関数を [`Action::Modified`] に包む
-/// （yamy の `ActionFunction::m_modifier`）。何も書かないのと同じ修飾なら包まない。
+/// （yamy の `ActionFunction::m_modifier`）。修飾と押し離しが最初の既定（[`Defaults::initial`]）と同じなら包まない。
 /// `function` は（`out` の中の関数の始まり, 修飾, 押し離し）。
 fn wrap_function(
     out: &mut [Action],
@@ -454,7 +456,7 @@ fn basic_mod_by_prefix(sym: &str) -> Option<BasicMod> {
     })
 }
 
-/// 読めるが未対応の修飾接頭辞（割当修飾・ロック類）。
+/// 読めるが未対応の修飾接頭辞（割当修飾）。
 const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["T-", "TS-"];
 
 fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
@@ -484,7 +486,8 @@ fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
     }
 }
 
-/// `&関数( … )` の引数の読み出し。省略した引数は既定値。
+/// `&関数( … )` の引数の読み出し。省略した引数は、既定値のあるもの（`string` `toggle` など）は
+/// 既定値、無いもの（`int` `to_window` など）はエラー。
 struct Args<'a> {
     fname: &'a str,
     args: &'a [Token],
@@ -763,7 +766,7 @@ struct Modified {
     mods: ModSpec,
     edge: EdgeSpec,
     locks: LockSpec,
-    /// `IL-` `IC-` が書かれていた。出力キー側では禁止なので、呼び手が見る。
+    /// 鍵の修飾（`IL-` `IC-` `NL-` `L0-` `MAX-` `R-` など）のどれかが書かれていた。出力キー側では禁止なので、呼び手が見る。
     locks_specified: bool,
 }
 
@@ -1984,8 +1987,6 @@ impl Loader {
         Ok(())
     }
 
-    /// OS 側で実行する `&関数` とその引数。知らない名前なら `None`。
-    /// 引数の `( … )` は省略でき、省略した引数は yamy と同じ既定値になる。
     /// `&Prefix(名前)` / `&Keymap(名前)` の `(名前)`。名前は定義済みのキーマップ。
     fn load_keymap_arg(&self, cur: &mut Cur, what: &str) -> Result<KeymapId> {
         self.expect_sym(cur, "(")?;
@@ -2071,6 +2072,8 @@ impl Loader {
         Ok(Action::Prefix(KeymapId(idx), ignore_modifiers))
     }
 
+    /// OS 側で実行する `&関数` とその引数。知らない名前なら `None`。
+    /// 引数の `( … )` は省略でき、引数 0 個と同じに読む（省略した引数の扱いは [`Args`]）。
     fn load_func(&self, fname: &str, cur: &mut Cur) -> Result<Option<Func>> {
         let lname = lower(fname);
         // 引数の最大数。知らない名前は None（引数を読まずに返す）
@@ -5462,7 +5465,7 @@ key A = &Prefix(Sub, yes)"
 
     #[test]
     fn default_modifiers_can_be_changed_together() {
-        // マニュアルの例: `key L0-*IC-~C- =`
+        // マニュアルの例 `key L0-*IC-~C- =` の `~C-` を `S-` に替えたもの
         let c = load_ok("key L0-*IC-S- =\nkey A = B\nkey ~S-~L0-H = B");
         let g = global(&c);
         let locks = LockSpec::assign_default().dontcare(LockMod::ImeComp);

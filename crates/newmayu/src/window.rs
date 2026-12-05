@@ -63,7 +63,7 @@ use crate::model::{
     Toggle, WindowOp,
 };
 
-/// `&WindowVMaximize` / `&WindowHMaximize` で覚えた元の位置（yamy の `WindowPosition`）。
+/// 縦／横最大化でどちらを広げているか（横・縦・両方）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     H,
@@ -71,6 +71,7 @@ enum Mode {
     Hv,
 }
 
+/// `&WindowVMaximize` / `&WindowHMaximize` で覚えた元の位置（yamy の `WindowPosition`）。
 struct Remembered {
     hwnd: HWND,
     rc: RECT,

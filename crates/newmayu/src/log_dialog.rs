@@ -407,7 +407,7 @@ unsafe extern "system" fn log_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let Some(edit) = item(dlg, IDC_EDIT_LOG) else {
                 return 1;
             };
-            // SAFETY: 標準アイコン（トレイと同じ）。
+            // SAFETY: 標準アイコン（`IDI_APPLICATION`）。
             if let Ok(icon) = unsafe { LoadIconW(None, IDI_APPLICATION) } {
                 send(dlg, WM_SETICON, ICON_SMALL as usize, icon.0 as isize);
                 send(dlg, WM_SETICON, ICON_BIG as usize, icon.0 as isize);

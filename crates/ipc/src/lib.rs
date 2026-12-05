@@ -194,9 +194,9 @@ pub fn write_command(buf: &mut [u8; MAX_SIZE], h: &Header, wparam: u64, lparam: 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notify {
     pub header: Header,
-    /// Focus のとき: `exe名:クラス:…:クラス`（親から順、最後がフォーカス窓）。
+    /// Focus・Name のとき: `exeのフルパス:クラス:…:クラス`（親から順、最後が通知元の窓）。
     pub class: String,
-    /// Focus のとき: タイトルの列（同じ順）。
+    /// Focus・Name のとき: タイトルの列（同じ順）。
     pub title: String,
     /// Command のとき: `(wParam, lParam)`。
     pub params: (u64, u64),
