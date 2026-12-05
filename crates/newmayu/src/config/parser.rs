@@ -1300,24 +1300,9 @@ impl Loader {
         self.expect_end(cur)?;
         let l = lower(&name);
         // 同名の再宣言はそのキーマップに戻る（yamy の `Keymaps::add` は既存を返す）。
-        // yamy は 2 回目の親指定・既定動作を黙って捨てるが、ここでは食い違えばエラーにする。
+        // 2 回目の窓の条件・親・既定動作は、最初と違っても黙って捨てる
+        // （yamy の `Keymap::setIfNotYet`）。
         if let Some(&idx) = self.keymap_names.get(&l) {
-            let km = &self.keymaps[idx].keymap;
-            if parent.is_some() && parent != km.parent {
-                return self.err(format!(
-                    "キーマップ `{name}` は定義済みで、親は変えられない"
-                ));
-            }
-            if default_actions.is_some_and(|(a, _)| a != km.default_actions) {
-                return self.err(format!(
-                    "キーマップ `{name}` は定義済みで、既定動作は変えられない"
-                ));
-            }
-            if window.is_some() && window != km.window {
-                return self.err(format!(
-                    "キーマップ `{name}` は定義済みで、窓の条件は変えられない"
-                ));
-            }
             self.current = idx;
             self.record(StmtKind::Keymap { id: KeymapId(idx) });
             return Ok(());
@@ -3029,15 +3014,13 @@ mod tests {
     }
 
     #[test]
-    fn reopening_a_keymap_with_another_parent_is_an_error() {
-        assert!(
-            load_err(
-                "keymap Sub
-keymap Sub : Global"
-            )
-            .message
-            .contains("親は変えられない")
+    fn reopening_a_keymap_with_another_parent_keeps_the_first_parent() {
+        // yamy の Keymap::setIfNotYet は 2 回目の親を黙って捨てる
+        let c = load_ok(
+            "keymap Sub
+keymap Sub : Global",
         );
+        assert_eq!(named(&c, "Sub").parent, None);
     }
 
     // ---- 読んだ文の記録 ------------------------------------------------------
@@ -3474,20 +3457,28 @@ keymap Sub : Global"
     }
 
     #[test]
-    fn keymap_default_action_cannot_be_changed() {
-        assert!(
-            load_err("keymap K = &Default\nkeymap K = &KeymapParent")
-                .message
-                .contains("既定動作")
-        );
+    fn reopening_a_keymap_with_another_default_action_keeps_the_first() {
+        // yamy の Keymap::setIfNotYet は 2 回目の既定動作を黙って捨てる
+        let c = load_ok("keymap K = &Default\nkeymap K = &KeymapParent");
+        assert_eq!(named(&c, "K").default_actions, vec![Action::Default]);
     }
 
     #[test]
-    fn window_condition_cannot_be_changed() {
+    fn reopening_a_window_with_another_condition_keeps_the_first() {
+        // yamy の Keymaps::add は既存のキーマップを返し、2 回目の条件を黙って捨てる
+        let c = load_ok("window W /a/\nwindow W /b/");
+        let w = named(&c, "W").window.as_ref().unwrap();
+        assert!(w.matches("a", ""));
+        assert!(!w.matches("b", ""));
+    }
+
+    #[test]
+    fn reopening_a_keymap_still_needs_a_defined_parent() {
+        // 捨てる 2 回目の親でも、未定義の名前はエラー（yamy も読むだけは読む）
         assert!(
-            load_err("window W /a/\nwindow W /b/")
+            load_err("keymap K\nkeymap K : Nowhere")
                 .message
-                .contains("窓の条件")
+                .contains("未定義")
         );
     }
 
