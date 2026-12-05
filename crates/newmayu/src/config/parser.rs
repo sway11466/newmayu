@@ -3901,22 +3901,38 @@ keymap Sub : Global"
 
     #[test]
     fn help_message_title_must_be_a_string() {
-        load_err("key A = &HelpMessage(1)");
+        assert!(
+            load_err("key A = &HelpMessage(1)")
+                .message
+                .contains("1 番目の引数は文字列")
+        );
     }
 
     #[test]
     fn help_message_takes_at_most_two_arguments() {
-        load_err("key A = &HelpMessage(\"a\", \"b\", \"c\")");
+        assert!(
+            load_err("key A = &HelpMessage(\"a\", \"b\", \"c\")")
+                .message
+                .contains("引数が多い（最大 2 個）")
+        );
     }
 
     #[test]
     fn help_variable_needs_parentheses() {
-        load_err("key A = &HelpVariable");
+        assert!(
+            load_err("key A = &HelpVariable")
+                .message
+                .contains("1 番目の引数（文字列）が無い")
+        );
     }
 
     #[test]
     fn help_variable_takes_one_argument() {
-        load_err("key A = &HelpVariable(\"a\", \"b\")");
+        assert!(
+            load_err("key A = &HelpVariable(\"a\", \"b\")")
+                .message
+                .contains("引数が多い（最大 1 個）")
+        );
     }
 
     // ---- &ShellExecute ------------------------------------------------------
@@ -3965,7 +3981,11 @@ keymap Sub : Global"
 
     #[test]
     fn shell_execute_takes_at_most_five_arguments() {
-        load_err("key A = &ShellExecute(open, \"a\", , , ShowNormal, 1)");
+        assert!(
+            load_err("key A = &ShellExecute(open, \"a\", , , ShowNormal, 1)")
+                .message
+                .contains("引数が多い（最大 5 個）")
+        );
     }
 
     // ---- &DescribeBindings の文字列 -------------------------------------------
@@ -4146,12 +4166,20 @@ keymap Sub : Global"
 
     #[test]
     fn mayu_dialog_needs_a_dialog_name() {
-        load_err("key A = &MayuDialog()");
+        assert!(
+            load_err("key A = &MayuDialog()")
+                .message
+                .contains("ダイアログが不明")
+        );
     }
 
     #[test]
     fn mayu_dialog_takes_at_most_two_arguments() {
-        load_err("key A = &MayuDialog(Log, Show, 1)");
+        assert!(
+            load_err("key A = &MayuDialog(Log, Show, 1)")
+                .message
+                .contains("引数が多い（最大 2 個）")
+        );
     }
 
     // ---- &EmacsEditKillLine… / &Sync / &EditNextModifier / &Prefix ------------
@@ -4698,7 +4726,11 @@ key A = &Prefix(Sub, yes)"
                 .contains("$clipboard")
         );
         // 文字列でない引数には書けない
-        load_err("key A = &Wait($Clipboard)");
+        assert!(
+            load_err("key A = &Wait($Clipboard)")
+                .message
+                .contains("1 番目の引数は数")
+        );
     }
 
     // ---- &SetForegroundWindow ------------------------------------------------
@@ -5258,7 +5290,11 @@ key A = &Prefix(Sub, yes)"
 
     #[test]
     fn def_key_with_five_scan_codes_is_an_error() {
-        load_err("def key Foo = 0x01 0x02 0x03 0x04 0x05");
+        assert!(
+            load_err("def key Foo = 0x01 0x02 0x03 0x04 0x05")
+                .message
+                .contains("余分なトークン `0x05`")
+        );
     }
 
     // ---- エラー -------------------------------------------------------------
