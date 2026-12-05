@@ -174,9 +174,10 @@ unsafe extern "system" fn call_wnd_proc(code: i32, wparam: WPARAM, lparam: LPARA
 }
 
 /// `on_message` の `cause_base`: `WH_CALLWNDPROC` から。
-const CALL_WND_PROC: u32 = 10;
+const CALL_WND_PROC: u32 = 100;
 
-/// 両フック共通。`cause_base` は通知のデバッグ番号の下駄（0 = GetMessage、10 = CallWndProc）。
+/// 両フック共通。`cause_base` は通知のデバッグ番号の下駄（0 = GetMessage、100 = CallWndProc）。
+/// 足す番号は 1〜17。`on_message` の外で直に使う 13・30 とも重ならない。
 fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, cause_base: u32) {
     match message {
         WM_IME_STARTCOMPOSITION => {
