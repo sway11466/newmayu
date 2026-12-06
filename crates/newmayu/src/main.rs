@@ -30,6 +30,7 @@
 //! - 「一時停止」: キーをエンジンに渡さず次のフックへ流す（キーの割り当ての画面が記録している間を除く）。もう一度で再開
 //! - 「調査」: 調査ダイアログとログダイアログを出す
 //! - 「ログ」: ログダイアログを出す
+//! - 「チェック」: 押されているキーとオンのロックをログに出す
 //! - 「終了」: メッセージループを抜け、フックを外し、エンジンが押したままにしている
 //!   キーを離し、フック DLL とアイコンを外して終わる
 
@@ -786,6 +787,7 @@ fn main() -> ExitCode {
             },
             Command::Investigate => investigate_dialog::show(),
             Command::Log => log_dialog::show(),
+            Command::Check => investigate::check_keystate(),
             Command::Keyboard => keyboard::show(),
             Command::Pause(p) => {
                 PAUSED.store(p, Ordering::Relaxed);

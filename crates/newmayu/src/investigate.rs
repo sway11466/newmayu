@@ -4,12 +4,14 @@
 //! - `&WindowIdentify`: フォーカス窓がコンソールならここで名前と位置を出す。それ以外はその窓に命令を送り、
 //!   フック DLL が返す名前（[`Kind::Name`](newmayu_ipc::Kind::Name)）を [`log_name`] で出す
 //! - 調査ダイアログの「ウィンドウの調査」: [`identify_target`]。「仮想キーの調査」: [`vkey_line`]
+//! - トレイの「チェック」: [`check_keystate`]。押されているキーとオンのロックを出す
 //! - `&InvestigateCommand` の間: フック DLL が知らせる `WM_COMMAND` / `WM_SYSCOMMAND` を、
 //!   [`log_command`] で `&PostMessage(…)` の形にして出す
 
 use newmayu_ipc::COMMAND_NOTIFY_NAME;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetClassNameW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -17,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::vkeys::VKEYS;
+use crate::vk2tchar::VK_NAMES;
 use crate::window::{post_command, toplevel};
 use crate::{log, log_detail};
 
@@ -152,6 +155,42 @@ pub fn vkey_line(vk: u32, extended: bool, up: bool) -> String {
     )
 }
 
+/// トレイの「チェック」の行（yamy の mayu.cpp の `ID_MENUITEM_check`）。`pressed` は押されているか、
+/// `toggled` はオンか。0xff は見ない（yamy と同じ）。オンかを見るのはロックのキーだけ。
+fn check_lines(pressed: impl Fn(u8) -> bool, toggled: impl Fn(u8) -> bool) -> Vec<String> {
+    // VK_CAPITAL, VK_KANA, VK_KANJI, VK_NUMLOCK, VK_SCROLL
+    const LOCKS: [u8; 5] = [0x14, 0x15, 0x19, 0x90, 0x91];
+    let mut lines = vec!["Check Keystate: ".to_string()];
+    for vk in 0..0xffu8 {
+        let name = VK_NAMES[vk as usize];
+        if pressed(vk) {
+            lines.push(format!("  {name}(0x{vk:x}): pressed!"));
+        }
+        if LOCKS.contains(&vk) && toggled(vk) {
+            lines.push(format!("  {name}(0x{vk:x}): locked!"));
+        }
+    }
+    lines.push(String::new());
+    lines
+}
+
+/// トレイの「チェック」: いま押されているキーと、オンのロックをログに出す。
+pub fn check_keystate() {
+    let mut keys = [0u8; 256];
+    // SAFETY: keys は 256 バイトの書ける配列。
+    if let Err(e) = unsafe { GetKeyboardState(&mut keys) } {
+        log!("Check Keystate Failed(%d){}", e.code().0 & 0xffff);
+        return;
+    }
+    for line in check_lines(
+        // SAFETY: 仮想キーコードを渡すだけ。
+        |vk| unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0,
+        |vk| keys[vk as usize] & 1 != 0,
+    ) {
+        log!("{line}");
+    }
+}
+
 /// フック DLL が返した窓の名前（yamy の mayu.cpp の `Type_name`）。
 pub fn log_name(hwnd: u64, thread_id: u32, class: &str, title: &str) {
     log_detail!("HWND:\t{:x}", hwnd as u32);
@@ -275,6 +314,30 @@ fn command_line(target: &str, message: u32, wparam: u64, lparam: u64, hwnd: u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_lines_list_pressed_keys_and_locks_that_are_on() {
+        // A と CapsLock を押していて、CapsLock と NumLock がオン。A の「オン」は見ない
+        let lines = check_lines(
+            |vk| [0x41, 0x14].contains(&vk),
+            |vk| [0x41, 0x14, 0x90].contains(&vk),
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "Check Keystate: ",
+                "  VK_CAPITAL(0x14): pressed!",
+                "  VK_CAPITAL(0x14): locked!",
+                "  VK_A(0x41): pressed!",
+                "  VK_NUMLOCK(0x90): locked!",
+                "",
+            ]
+        );
+        assert_eq!(
+            check_lines(|_| false, |_| false),
+            vec!["Check Keystate: ", ""]
+        );
+    }
 
     #[test]
     fn vkey_line_is_written_like_yamy() {

@@ -13,6 +13,7 @@
 //! - `log_dialog`: ログダイアログ（ログの表示・クリア・フォント・詳細）
 //! - `ui`     : タスクトレイのアイコンとメニュー
 //! - `investigate`: 調査用の `&関数`（`&WindowIdentify`・`&InvestigateCommand`）の Win32 側
+//! - `vk2tchar`: 仮想キーコードの名前の表（トレイの「チェック」用）
 //! - `investigate_dialog`: 調査ダイアログ（窓・スキャンコード・仮想キーを調べる）
 //! - `keyboard`: キーの割り当ての窓（キーボードの絵と、キー入替・ショートカットの表。yamy と異なる）
 //! - `keyedit`: 表のページと編集のダイアログ、ファイルへの書き込み（yamy と異なる）
@@ -47,4 +48,5 @@ pub mod setting;
 pub mod setting_dialog;
 pub mod srcedit;
 pub mod ui;
+pub mod vk2tchar;
 pub mod window;

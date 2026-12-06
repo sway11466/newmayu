@@ -46,6 +46,8 @@ pub enum Command {
     Investigate,
     /// ログダイアログを出す。
     Log,
+    /// 押されているキーとオンのロックをログに出す。
+    Check,
     /// キーボードの絵の窓を出す。
     Keyboard,
     Exit,
@@ -75,6 +77,7 @@ const ID_SETTING: usize = 4;
 const ID_LOG: usize = 5;
 const ID_KEYBOARD: usize = 6;
 const ID_INVESTIGATE: usize = 7;
+const ID_CHECK: usize = 8;
 /// 「選択」の項目。`.mayuN` は `ID_SELECT_BEGIN + N`（yamy の `ID_MENUITEM_reloadBegin`）。
 const ID_SELECT_BEGIN: usize = 1000;
 
@@ -248,6 +251,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_INVESTIGATE, w!("調査(&I)...")).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_LOG, w!("ログ(&L)...")).is_ok()
+                && AppendMenuW(menu, MF_STRING, ID_CHECK, w!("チェック(&C)...")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_EXIT, w!("終了")).is_ok()
         };
@@ -282,6 +286,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
         ID_PAUSE => Some(Command::Pause(!paused)),
         ID_INVESTIGATE => Some(Command::Investigate),
         ID_LOG => Some(Command::Log),
+        ID_CHECK => Some(Command::Check),
         ID_KEYBOARD => Some(Command::Keyboard),
         ID_EXIT => Some(Command::Exit),
         id if id >= ID_SELECT_BEGIN => Some(Command::Select(id - ID_SELECT_BEGIN)),
