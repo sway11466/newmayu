@@ -1,18 +1,21 @@
 //! キーの入出力の Win32 との結線。
 //!
 //! - フックから届く `KBDLLHOOKSTRUCT` を [`Input`] に直す
-//! - [`Output`] を `SendInput` に流す
+//! - [`Output`] を `SendInput` に流す。マウス操作のキー（[`crate::mouse`]）はマウスの入力として出す
 
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1,
-    VK_XBUTTON2,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON,
+    VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP,
+    GetClassNameW, GetCursorPos, GetSystemMetrics, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED,
+    LLKHF_UP, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SetForegroundWindow, WindowFromPoint,
 };
 
 use crate::engine::{Input, Output};
@@ -46,9 +49,105 @@ pub fn input_from_hook(k: &KBDLLHOOKSTRUCT, test_mark: Option<usize>) -> Option<
     })
 }
 
+fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: data as u32,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// マウス操作のキー（[`crate::mouse`]）が出すもの: フラグ、`mouseData`、ボタンを押す操作か。
+/// ホイールは押しでだけ回し、離しでは何も出さない。Drag と知らない番号は何も出さない
+/// （yamy の `injectInput`）。
+fn mouse_action(code: u8, up: bool) -> Option<(MOUSE_EVENT_FLAGS, i32, bool)> {
+    use crate::mouse::*;
+    const WHEEL_DELTA: i32 = 120;
+    let button = |down, release, data| Some((if up { release } else { down }, data, !up));
+    let wheel = |flags, data| (!up).then_some((flags, data, false));
+    match code {
+        L_BUTTON => button(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        R_BUTTON => button(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        M_BUTTON => button(MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        X_BUTTON1 => button(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+        X_BUTTON2 => button(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
+        WHEEL_FORWARD => wheel(MOUSEEVENTF_WHEEL, WHEEL_DELTA),
+        WHEEL_BACKWARD => wheel(MOUSEEVENTF_WHEEL, -WHEEL_DELTA),
+        TILT_RIGHT => wheel(MOUSEEVENTF_HWHEEL, WHEEL_DELTA),
+        TILT_LEFT => wheel(MOUSEEVENTF_HWHEEL, -WHEEL_DELTA),
+        _ => None,
+    }
+}
+
+/// カーソルの下がコンソールの窓なら前面にする（yamy と同じ。ボタンを押す前にする）。
+fn raise_console_at(pt: POINT) {
+    // SAFETY: 窓を調べて前面にするだけ。バッファは配列。
+    unsafe {
+        let hwnd = WindowFromPoint(pt);
+        if hwnd.is_invalid() {
+            return;
+        }
+        let mut class = [0u16; 256];
+        let n = GetClassNameW(hwnd, &mut class) as usize;
+        if String::from_utf16_lossy(&class[..n]).eq_ignore_ascii_case("ConsoleWindowClass") {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// マウス操作のキーを、マウスの入力として出す（yamy の `injectInput` の E1 の分岐）。
+///
+/// ドラッグ中にボタンを押すときは、ボタンを押した位置（ドラッグの始点）へカーソルを移して押し、
+/// すぐ今の位置へ戻す。座標の式は yamy と同じ。
+fn mouse_inputs(code: u8, up: bool) -> Vec<INPUT> {
+    let Some((flags, data, press)) = mouse_action(code, up) else {
+        return Vec::new();
+    };
+    let mut first = mouse_input(flags, data);
+    let mut pt = POINT::default();
+    // SAFETY: pt は有効な POINT。
+    if !press || unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return vec![first];
+    }
+    raise_console_at(pt);
+    let Some(origin) = crate::mouse::drag_origin() else {
+        return vec![first];
+    };
+    // SAFETY: 単純な取得 API。
+    let (width, height) = unsafe {
+        (
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    if width == 0 || height == 0 {
+        return vec![first];
+    }
+    let absolute = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    first.Anonymous.mi.dx = 65535 * origin.0 / width;
+    first.Anonymous.mi.dy = 65535 * origin.1 / height;
+    first.Anonymous.mi.dwFlags = flags | absolute;
+    let mut back = mouse_input(absolute, 0);
+    back.Anonymous.mi.dx = 65535 * pt.x / width;
+    back.Anonymous.mi.dy = 65535 * pt.y / height;
+    vec![first, back]
+}
+
 /// キーのスキャンコードを順に出す（yamy の `generateKeyEvent`）。
-/// `SendInput` は E1 前置を出せないので、E1 を含むキーは出さない。
+/// マウス操作のキーはマウスの入力として出す。
+/// `SendInput` は E1 前置を出せないので、それ以外の E1 を含むキーは出さない。
 fn keybd_inputs(key: Key, up: bool) -> Vec<INPUT> {
+    if let Some(code) = crate::mouse::code_of(key) {
+        return mouse_inputs(code, up);
+    }
     if key.codes().iter().any(|sc| sc.prefix == ScanPrefix::E1) {
         return Vec::new();
     }
@@ -196,6 +295,36 @@ mod tests {
         assert_eq!(input_from_hook(&k, None), None);
         assert_eq!(input_from_hook(&k, Some(0x6e6d)), Some(Input::down(A)));
         assert_eq!(input_from_hook(&k, Some(0x1234)), None);
+    }
+
+    #[test]
+    fn マウス操作のキーはボタンとホイールになる() {
+        use crate::mouse::*;
+        assert_eq!(
+            mouse_action(L_BUTTON, false),
+            Some((MOUSEEVENTF_LEFTDOWN, 0, true))
+        );
+        assert_eq!(
+            mouse_action(L_BUTTON, true),
+            Some((MOUSEEVENTF_LEFTUP, 0, false))
+        );
+        assert_eq!(
+            mouse_action(X_BUTTON2, false),
+            Some((MOUSEEVENTF_XDOWN, 2, true))
+        );
+        // ホイールは押しでだけ回す
+        assert_eq!(
+            mouse_action(WHEEL_BACKWARD, false),
+            Some((MOUSEEVENTF_WHEEL, -120, false))
+        );
+        assert_eq!(mouse_action(WHEEL_BACKWARD, true), None);
+        assert_eq!(
+            mouse_action(TILT_RIGHT, false),
+            Some((MOUSEEVENTF_HWHEEL, 120, false))
+        );
+        // Drag と知らない番号は何も出さない
+        assert_eq!(mouse_action(DRAG, false), None);
+        assert_eq!(mouse_action(0x1d, false), None);
     }
 
     #[test]

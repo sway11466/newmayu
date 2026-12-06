@@ -41,6 +41,7 @@ pub mod layout;
 pub mod log;
 pub mod log_dialog;
 pub mod model;
+pub mod mouse;
 pub mod notify;
 pub mod platform;
 pub mod recorder;

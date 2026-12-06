@@ -22,6 +22,9 @@
 //! フック DLL（`newmayu_hook.dll`、同じフォルダ）が各プロセスから送る IME の状態も
 //! 同じキューに積み、エンジンに渡す。
 //!
+//! `WH_MOUSE_LL` フックも掛け、`def option mouse-event` があれば、マウスのボタン・ホイールを
+//! キーとして同じキューに積む（[`newmayu::mouse`]）。
+//!
 //! トレイのメニュー:
 //! - 「設定の再読込」: `.mayu` を読み直し、通ればエンジンを作り直す。通らなければ今のまま
 //! - 「選択」: 設定の一覧から選び、その設定を読む
@@ -48,8 +51,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsDialogMessageW, KBDLLHOOKSTRUCT,
-    MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    LLMHF_INJECTED, MB_ICONERROR, MB_OK, MSG, MSLLHOOKSTRUCT, MessageBoxW, PostQuitMessage,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
 };
 use windows::core::HSTRING;
 
@@ -63,6 +66,7 @@ use newmayu::keyboard;
 use newmayu::keyedit;
 use newmayu::log_dialog;
 use newmayu::model::{Config, DialogKind, Key, LockMod};
+use newmayu::mouse;
 use newmayu::notify::{HookDll, Mailslot, SyncShare};
 use newmayu::platform;
 use newmayu::setting::{self, Ini, Lookup};
@@ -145,6 +149,31 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             if let Some(tx) = TX.get()
                 && tx.send(Event::Key(input)).is_ok()
             {
+                return LRESULT(1);
+            }
+        }
+    }
+    // SAFETY: 引数はそのまま次のフックへ渡す。
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// マウスのフック（`def option mouse-event`。yamy の `mouseDetour`）。
+/// ボタン・ホイールをキーとしてエンジンに渡し、元の操作は流さない。移動は流す。
+/// 一時停止中、設定を読めていないとき、注入された操作には触らない。
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let active = !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed);
+    if code == HC_ACTION as i32 && active {
+        // SAFETY: WH_MOUSE_LL では lparam は MSLLHOOKSTRUCT を指す。
+        let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if m.flags & LLMHF_INJECTED == 0 {
+            let (inputs, swallow) = mouse::hook(wparam.0 as u32, m.mouseData, (m.pt.x, m.pt.y));
+            // エンジンスレッドが居なくなっていたら（送れなかったら）握りつぶさず流す
+            let sent = TX.get().is_some_and(|tx| {
+                inputs
+                    .into_iter()
+                    .all(|input| tx.send(Event::Key(input)).is_ok())
+            });
+            if swallow && sent {
                 return LRESULT(1);
             }
         }
@@ -269,6 +298,7 @@ fn reload(tx: &Sender<Event>, symbols: &[String], test_mayu: Option<&Path>) {
         Ok((c, path, in_setting, all)) => {
             log!("再読込: {}", path.display());
             keyboard::set_config(&c, &path, in_setting, &all);
+            mouse::configure(c.mouse_event, c.drag_threshold);
             let _ = tx.send(Event::Reload(Box::new(c)));
             LOADED.store(true, Ordering::Relaxed);
         }
@@ -699,6 +729,7 @@ fn main() -> ExitCode {
                     .map(|k| k.assignments.len())
                     .sum::<usize>()
             );
+            mouse::configure(config.mouse_event, config.drag_threshold);
             LOADED.store(true, Ordering::Relaxed);
             source = (path, in_setting, all);
             config
@@ -765,6 +796,16 @@ fn main() -> ExitCode {
         Ok(h) => h,
         Err(e) => return fatal(&format!("フックを掛けられない: {e}")),
     };
+    // マウスのフック。`def option mouse-event` が無い間は何もせず流す（yamy と同じく常に掛ける）
+    // SAFETY: mouse_proc は WH_MOUSE_LL の規約どおりの関数。
+    let mouse_hook = match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) } {
+        Ok(h) => h,
+        Err(e) => {
+            // SAFETY: SetWindowsHookExW が返した有効なハンドル。
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+            return fatal(&format!("マウスのフックを掛けられない: {e}"));
+        }
+    };
 
     // トレイ。メニューの操作はこのスレッド（メッセージループ）で届く。
     let menu_tx = tx.clone();
@@ -812,6 +853,8 @@ fn main() -> ExitCode {
         Err(e) => {
             // SAFETY: SetWindowsHookExW が返した有効なハンドル。
             let _ = unsafe { UnhookWindowsHookEx(hook) };
+            // SAFETY: 同上。
+            let _ = unsafe { UnhookWindowsHookEx(mouse_hook) };
             return fatal(&e);
         }
     };
@@ -843,6 +886,8 @@ fn main() -> ExitCode {
     // 先にフックを外す。以後の入力はエンジンを通らない。
     // SAFETY: SetWindowsHookExW が返した有効なハンドル。
     let _ = unsafe { UnhookWindowsHookEx(hook) };
+    // SAFETY: 同上。
+    let _ = unsafe { UnhookWindowsHookEx(mouse_hook) };
     // エンジンに押下中のキーを離させ、終わるのを待つ
     let (done_tx, done_rx) = channel();
     if tx.send(Event::Quit(done_tx)).is_ok() && done_rx.recv_timeout(QUIT_WAIT).is_err() {

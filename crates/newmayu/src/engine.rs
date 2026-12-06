@@ -47,6 +47,16 @@ impl Input {
     }
 }
 
+/// マウス操作のキーなら、割り付けを引かずにそのまま出す。
+fn pass_mouse(input: Input, os: &mut dyn Os) {
+    if crate::mouse::code_of(input.key).is_some() {
+        os.output(match input.edge {
+            Edge::Down => Output::Press(input.key),
+            Edge::Up => Output::Release(input.key),
+        });
+    }
+}
+
 /// エンジンが OS に出す 1 イベント。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
@@ -364,6 +374,8 @@ impl Engine {
             if self.log_mode {
                 os.output(Output::Log(crate::describe::scan_codes_text(input.key)));
             }
+            // マウス操作は、定義に無くても調査中でもそのまま通す（yamy と同じ）
+            pass_mouse(input, os);
             self.release_all_if_idle(os);
             self.update_last_pressed(None);
             return;
@@ -421,6 +433,8 @@ impl Engine {
                 edge,
                 locks,
             )));
+            // マウス操作は、調査中でもそのまま通す（yamy と同じ）
+            pass_mouse(Input { key, edge }, os);
         } else if mode == Some(ModMode::True) {
             // 真のモディファイヤ（yamy の AM_true）: 押されたことだけ覚え、OS へは何も出さない
         } else if let Some(mode @ (ModMode::OneShot | ModMode::OneShotRepeatable)) = mode {
@@ -3516,6 +3530,52 @@ mod tests {
         // やめれば元どおり
         e.set_log_mode(false);
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn an_undefined_mouse_key_passes_through() {
+        let (config, global) = base();
+        let mut e = engine(config, vec![global]);
+        let button = crate::mouse::key(crate::mouse::L_BUTTON);
+        assert_eq!(
+            feed(&mut e, Input::down(button)),
+            vec![Output::Press(button)]
+        );
+        assert_eq!(
+            feed(&mut e, Input::up(button)),
+            vec![Output::Release(button)]
+        );
+        // キーボードのキーは捨てる
+        assert_eq!(feed(&mut e, Input::down(Key::plain(0x7f))), vec![]);
+    }
+
+    #[test]
+    fn a_mouse_key_is_assigned_like_a_key() {
+        let (mut config, mut global) = base();
+        let button = crate::mouse::key(crate::mouse::X_BUTTON1);
+        config.keys.push(button);
+        // key XButton1 = B
+        global.assign(
+            button,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::assign_default(),
+            vec![Action::key(B)],
+        );
+        let mut e = engine(config, vec![global]);
+        assert_eq!(feed(&mut e, Input::down(button)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn log_mode_passes_a_mouse_key_through() {
+        let (config, global) = base();
+        let mut e = engine(config, vec![global]);
+        e.set_log_mode(true);
+        let button = crate::mouse::key(crate::mouse::L_BUTTON);
+        assert_eq!(
+            feed(&mut e, Input::down(button)),
+            vec![Output::Log("E1-0x01 ".to_string()), Output::Press(button)]
+        );
     }
 
     #[test]

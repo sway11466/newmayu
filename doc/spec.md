@@ -27,8 +27,8 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `def option KL- = enable` | フォーカス移動時に IME を on/off して、カナロックの状態を正しく取る | ○ | |
 | `def option delay-of !!! = N` | `!!!` のキーリピートが始まるまで無視するリピート回数 | ○ | |
 | `def option sts4mayu = enable` / `cts4mayu` | タッチパッドの `T-` `TS-` 修飾を有効にする（別 DLL が要る） | × | |
-| `def option mouse-event = true` | yamy 固有。マウス操作を E1- の擬似スキャンコード（Drag E1-0x00、LButton E1-0x01、RButton 0x02、MButton 0x03、WheelForward 0x04、WheelBackward 0x05、XButton1 0x06、XButton2 0x07、TiltRight 0x08、TiltLeft 0x09）のキーとして割り付けられるようにする | × | |
-| `def option drag-threshold = N` | yamy 固有。Drag 擬似イベントが起きるまでの移動量（ピクセル）。0 か未指定なら Drag は起きない | × | |
+| `def option mouse-event = true` | yamy 固有。マウス操作を E1- の擬似スキャンコード（Drag E1-0x00、LButton E1-0x01、RButton 0x02、MButton 0x03、WheelForward 0x04、WheelBackward 0x05、XButton1 0x06、XButton2 0x07、TiltRight 0x08、TiltLeft 0x09）のキーとして割り付けられるようにする | ○ | |
+| `def option drag-threshold = N` | yamy 固有。Drag 擬似イベントが起きるまでの移動量（ピクセル）。0 か未指定なら Drag は起きない | ○ | |
 | `keymap 名前 [: 親] [= 動作…]` | キーマップを宣言し、以降の `key` / `event` / `mod` をそこに入れる。`=` は割付の無いキーの既定動作（既定は `&KeymapParent`、親が無ければ `&Default`）。同じ名前を何度宣言してもよいが、親を矛盾させてはいけない | ○ | 矛盾した親はエラーにしていない（yamy も黙って最初の親を使う） |
 | `keymap2 名前 [: 親] [= 動作…]` | keymap と同じ。既定動作も `&KeymapParent`（マニュアルは `&Undefined` と書くが、yamy の実装は `load_KEYMAP_DEFINITION` の条件の書き間違いで `&Undefined` を選ぶ分岐に入らない） | ○ | yamy の実装どおり `&KeymapParent` |
 | `window 名前 /クラス/ [: 親] [= 動作…]` | 窓のクラス名列（`exe のパス:クラス:…:クラス`）が正規表現に一致する窓で使うキーマップ。`( /クラス/ && /タイトル/ )` は両方、`\|\|` はどちらか。正規表現は `/…/` か `\m@…@` | △ | 正規表現は Rust の regex（yamy は Boost.Regex） |

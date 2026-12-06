@@ -1211,6 +1211,10 @@ pub struct Config {
     pub one_shot_repeatable_delay: u32,
     /// `def option KL- = 値`。フォーカスが来た窓の IME を一度切り替えて戻し、カナロックの状態を正しく取る。
     pub correct_kana_lock_handling: bool,
+    /// `def option mouse-event = 値`。マウスのボタン・ホイールを E1 前置のキーとして扱う。
+    pub mouse_event: bool,
+    /// `def option drag-threshold = N`。ボタンを押した位置からこのピクセル数より遠くへ動いたら Drag を押す。0 なら押さない。
+    pub drag_threshold: i32,
     /// `def key` の最初の名前（yamy の `Key::getName`）。`&DescribeBindings` で使う。
     pub key_names: Vec<(Key, String)>,
     /// `def key` と `def alias` の名前の全部（小文字）。画面で打ったキー名を引くのに使う。
@@ -1227,6 +1231,8 @@ impl Config {
             substs: Vec::new(),
             one_shot_repeatable_delay: 0,
             correct_kana_lock_handling: false,
+            mouse_event: false,
+            drag_threshold: 0,
             key_names: Vec::new(),
             names: Vec::new(),
         }

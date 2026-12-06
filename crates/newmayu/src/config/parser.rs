@@ -47,7 +47,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`KL-` と `delay-of !!!` 以外の `def option`、上記以外の `&関数`、割当修飾の T- TS-）は
+//! これ以外（`KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold` 以外の `def option`、上記以外の `&関数`、割当修飾の T- TS-）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
@@ -308,6 +308,10 @@ struct Loader {
     one_shot_repeatable_delay: u32,
     /// `def option KL- = 値`。
     correct_kana_lock_handling: bool,
+    /// `def option mouse-event = 値`。
+    mouse_event: bool,
+    /// `def option drag-threshold = N`。
+    drag_threshold: i32,
     keymaps: Vec<KeymapBuild>,
     /// `include` のファイルを探すフォルダ。上から順（[`home_directories`]）。
     homes: Vec<PathBuf>,
@@ -802,6 +806,8 @@ impl Loader {
             substs: Vec::new(),
             one_shot_repeatable_delay: 0,
             correct_kana_lock_handling: false,
+            mouse_event: false,
+            drag_threshold: 0,
             keymaps: vec![global],
             homes: Vec::new(),
             keymap_names,
@@ -1067,7 +1073,8 @@ impl Loader {
         }
     }
 
-    /// `def option 名前 … = 値`（yamy の `load_DEFINE_OPTION`）。読めるのは `KL-` と `delay-of !!!`。
+    /// `def option 名前 … = 値`（yamy の `load_DEFINE_OPTION`）。
+    /// 読めるのは `KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold`。
     fn load_def_option(&mut self, cur: &mut Cur) -> Result<()> {
         let name = match cur.next() {
             Some(Token::Name(n)) => n.clone(),
@@ -1082,6 +1089,24 @@ impl Loader {
                 Some(_) => true,
                 None => return self.err("`def option KL- =` の後は値"),
             };
+            return self.expect_end(cur);
+        }
+        if name.eq_ignore_ascii_case("mouse-event") {
+            self.expect_sym(cur, "=")?;
+            // `KL-` と同じく、`false` だけがオフ
+            self.mouse_event = match cur.next() {
+                Some(Token::Name(v) | Token::Str(v)) => !v.eq_ignore_ascii_case("false"),
+                Some(_) => true,
+                None => return self.err("`def option mouse-event =` の後は値"),
+            };
+            return self.expect_end(cur);
+        }
+        if name.eq_ignore_ascii_case("drag-threshold") {
+            self.expect_sym(cur, "=")?;
+            let Some(Token::Number(v, _)) = cur.next() else {
+                return self.err("`def option drag-threshold =` の後は数");
+            };
+            self.drag_threshold = *v as i32;
             return self.expect_end(cur);
         }
         if !name.eq_ignore_ascii_case("delay-of") {
@@ -2546,6 +2571,8 @@ impl Loader {
         let mut config = Config::new(resolved);
         config.one_shot_repeatable_delay = self.one_shot_repeatable_delay;
         config.correct_kana_lock_handling = self.correct_kana_lock_handling;
+        config.mouse_event = self.mouse_event;
+        config.drag_threshold = self.drag_threshold;
         for (i, keys) in self.def_mods.iter().enumerate() {
             config.def_mod(BasicMod::ALL[i], keys.iter().copied());
         }
@@ -3020,6 +3047,25 @@ mod tests {
         );
         assert!(load_err("def option KL- enable").message.contains("`=`"));
         assert!(load_err("def option KL- =").message.contains("値"));
+    }
+
+    #[test]
+    fn option_mouse_event_and_drag_threshold_are_read() {
+        let c = load_ok("key A = B");
+        assert!(!c.mouse_event);
+        assert_eq!(c.drag_threshold, 0);
+        let c = load_ok("def option mouse-event = true\ndef option drag-threshold = 30");
+        assert!(c.mouse_event);
+        assert_eq!(c.drag_threshold, 30);
+        // `false` だけがオフ
+        assert!(!load_ok("def option mouse-event = false").mouse_event);
+        assert!(load_ok("def option mouse-event = enable").mouse_event);
+        assert!(load_err("def option mouse-event =").message.contains("値"));
+        assert!(
+            load_err("def option drag-threshold = far")
+                .message
+                .contains("数")
+        );
     }
 
     #[test]
@@ -5934,26 +5980,6 @@ key A = &Prefix(Sub, yes)"
         // def option sts4mayu = enable
         assert!(
             load_err("def option sts4mayu = enable")
-                .message
-                .contains("未対応")
-        );
-    }
-
-    #[test]
-    fn def_option_mouse_event_is_not_supported() {
-        // def option mouse-event = true
-        assert!(
-            load_err("def option mouse-event = true")
-                .message
-                .contains("未対応")
-        );
-    }
-
-    #[test]
-    fn def_option_drag_threshold_is_not_supported() {
-        // def option drag-threshold = 30
-        assert!(
-            load_err("def option drag-threshold = 30")
                 .message
                 .contains("未対応")
         );
