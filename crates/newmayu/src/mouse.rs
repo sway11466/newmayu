@@ -4,8 +4,11 @@
 //! ボタンを押したまま、押した位置から `def option drag-threshold` より遠くへ動いたら
 //! [`DRAG`] のキーを押し、ボタンを離すときに離す。
 //!
-//! 何をキーにするかは [`Tracker`] が決め、OS には触れない。フックと設定をつなぐ
-//! [`configure`] / [`hook`] / [`drag_origin`] だけが、プロセスに 1 つの状態を持つ。
+//! `&MouseHook` を呼んだ後は、マウスの移動をホイールの回転や窓の移動に変える（[`MoveHook`]）。
+//!
+//! 何をキーにするかは [`Tracker`] が、移動を何に変えるかは [`MoveHook`] が決め、OS には触れない。
+//! フックと設定をつなぐ [`configure`] / [`hook`] / [`drag_origin`] / [`set_move_hook`] /
+//! [`move_action`] / [`window_moved`] だけが、プロセスに 1 つの状態を持つ。
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -16,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::engine::Input;
-use crate::model::{Key, ScanPrefix};
+use crate::model::{Key, MouseHookType, ScanPrefix};
 
 /// 仮のスキャンコード（E1 前置）。同梱の 109.mayu / 104.mayu の `def key` と同じ番号。
 pub const DRAG: u8 = 0;
@@ -148,11 +151,89 @@ impl Default for Tracker {
     }
 }
 
+/// `&MouseHook` の状態（yamy の `m_mouseHookType` / `m_mouseHookParam` / `m_mousePos` /
+/// `m_hwndMouseHookTarget`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveHook {
+    kind: MouseHookType,
+    param: i32,
+    /// 移動量を測る基準の位置。
+    pos: (i32, i32),
+    /// 動かす窓（HWND）。無ければ 0。
+    target: isize,
+}
+
+/// マウスが動いたときにすること。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveAction {
+    /// 何もしない。
+    Pass,
+    /// この量だけホイールを回し、移動は流さない。
+    Wheel(i32),
+    /// 窓を dx, dy だけ動かす。移動は流す。`mdi` なら MDI 子窓。
+    WindowMove {
+        target: isize,
+        dx: i32,
+        dy: i32,
+        mdi: bool,
+    },
+}
+
+impl MoveHook {
+    pub const fn new() -> Self {
+        MoveHook {
+            kind: MouseHookType::None,
+            param: 0,
+            pos: (0, 0),
+            target: 0,
+        }
+    }
+
+    /// `&MouseHook(kind, param)` を呼んだ。`pos` はそのときのカーソルの位置。
+    pub fn set(&mut self, kind: MouseHookType, param: i32, pos: (i32, i32), target: isize) {
+        *self = MoveHook {
+            kind,
+            param,
+            pos,
+            target,
+        };
+    }
+
+    /// マウスが `at` へ動いた。
+    pub fn on_move(&self, at: (i32, i32)) -> MoveAction {
+        let dx = at.0.wrapping_sub(self.pos.0);
+        let dy = at.1.wrapping_sub(self.pos.1);
+        match self.kind {
+            MouseHookType::None => MoveAction::Pass,
+            // 数は倍率。移動を流さないのでカーソルは基準の位置に居続ける
+            MouseHookType::Wheel => MoveAction::Wheel(self.param.wrapping_mul(dy)),
+            MouseHookType::WindowMove => MoveAction::WindowMove {
+                target: self.target,
+                dx,
+                dy,
+                mdi: self.param < 0,
+            },
+        }
+    }
+
+    /// 窓を動かせた。基準の位置を今の位置にする。
+    pub fn moved(&mut self, at: (i32, i32)) {
+        self.pos = at;
+    }
+}
+
+impl Default for MoveHook {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// `def option mouse-event`。
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// `def option drag-threshold`。
 static THRESHOLD: AtomicI32 = AtomicI32::new(0);
 static TRACKER: Mutex<Tracker> = Mutex::new(Tracker::new());
+static MOVE_HOOK: Mutex<MoveHook> = Mutex::new(MoveHook::new());
 
 /// 読み込んだ設定の `def option mouse-event` / `drag-threshold` を効かせる。
 pub fn configure(mouse_event: bool, drag_threshold: i32) {
@@ -179,6 +260,34 @@ pub fn drag_origin() -> Option<(i32, i32)> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .drag_origin()
+}
+
+/// `&MouseHook(kind, param)` を呼んだ。`pos` はそのときのカーソルの位置、`target` は動かす窓。
+pub fn set_move_hook(kind: MouseHookType, param: i32, pos: (i32, i32), target: isize) {
+    MOVE_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set(kind, param, pos, target);
+}
+
+/// マウスのフックに届いた 1 イベントで、`&MouseHook` がすること。
+/// マウスの移動でなければ、また `def option mouse-event` が無ければ何もしない。
+pub fn move_action(message: u32, at: (i32, i32)) -> MoveAction {
+    if !ENABLED.load(Ordering::Relaxed) || message != WM_MOUSEMOVE {
+        return MoveAction::Pass;
+    }
+    MOVE_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_move(at)
+}
+
+/// [`MoveAction::WindowMove`] の窓を動かせた。基準の位置を今の位置にする。
+pub fn window_moved(at: (i32, i32)) {
+    MOVE_HOOK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .moved(at);
 }
 
 #[cfg(test)]
@@ -284,6 +393,62 @@ mod tests {
         let mut t = Tracker::new();
         t.feed(Message::Wheel(WHEEL_FORWARD), (100, 100), 5);
         assert_eq!(t.feed(Message::Move, (900, 900), 5), (vec![], false));
+    }
+
+    #[test]
+    fn move_hook_does_nothing_until_it_is_set() {
+        let h = MoveHook::new();
+        assert_eq!(h.on_move((500, 500)), MoveAction::Pass);
+    }
+
+    #[test]
+    fn wheel_hook_turns_the_vertical_move_into_a_wheel_turn() {
+        let mut h = MoveHook::new();
+        h.set(MouseHookType::Wheel, -5, (100, 100), 0);
+        // 横の移動は使わない。数は倍率で、負なら逆回転
+        assert_eq!(h.on_move((180, 103)), MoveAction::Wheel(-15));
+        assert_eq!(h.on_move((100, 98)), MoveAction::Wheel(10));
+        assert_eq!(h.on_move((180, 100)), MoveAction::Wheel(0));
+    }
+
+    #[test]
+    fn window_move_hook_moves_the_window_by_the_move_since_the_last_one() {
+        let mut h = MoveHook::new();
+        h.set(MouseHookType::WindowMove, 1, (100, 100), 42);
+        let action = |dx, dy| MoveAction::WindowMove {
+            target: 42,
+            dx,
+            dy,
+            mdi: false,
+        };
+        assert_eq!(h.on_move((110, 95)), action(10, -5));
+        // 動かせなかった間は、基準の位置はそのまま
+        assert_eq!(h.on_move((120, 95)), action(20, -5));
+        h.moved((120, 95));
+        assert_eq!(h.on_move((121, 97)), action(1, 2));
+    }
+
+    #[test]
+    fn window_move_hook_with_a_negative_number_moves_an_mdi_child() {
+        let mut h = MoveHook::new();
+        h.set(MouseHookType::WindowMove, -2, (0, 0), 7);
+        assert_eq!(
+            h.on_move((3, 4)),
+            MoveAction::WindowMove {
+                target: 7,
+                dx: 3,
+                dy: 4,
+                mdi: true
+            }
+        );
+    }
+
+    #[test]
+    fn move_hook_goes_back_to_nothing_with_none() {
+        let mut h = MoveHook::new();
+        h.set(MouseHookType::Wheel, 3, (0, 0), 0);
+        h.set(MouseHookType::None, 0, (0, 0), 0);
+        assert_eq!(h.on_move((9, 9)), MoveAction::Pass);
     }
 
     #[test]

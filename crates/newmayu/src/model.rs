@@ -928,6 +928,9 @@ pub enum Func {
     MouseMove { dx: i32, dy: i32 },
     /// `&MouseWheel(delta)`: ホイールを回す（120 で奥へ 1 単位、-120 で手前へ 1 単位）。
     MouseWheel(i32),
+    /// `&MouseHook(種類, 数)`: この後のマウスの移動を、ホイールの回転や窓の移動に変える。
+    /// 数は、Wheel では倍率、WindowMove では動かす窓（1 はフォーカス窓、2 はカーソルの下の窓。負なら MDI 子窓）。
+    MouseHook { kind: MouseHookType, param: i32 },
     /// `&Undefined`: ビープ音を鳴らす（割付の無いキーだと知らせる）。
     Undefined,
     /// `&PostMessage(宛先, メッセージ, wParam, lParam)`: 窓にメッセージを送る（PostMessage）。
@@ -952,6 +955,17 @@ pub enum MonitorFrom {
     Primary,
     /// 今、窓があるモニタ。
     Current,
+}
+
+/// `&MouseHook` の種類（yamy の `MouseHookType`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseHookType {
+    /// 変えない。
+    None,
+    /// 縦の移動をホイールの回転に変える。カーソルは動かない。
+    Wheel,
+    /// 移動の分だけ窓を動かす。カーソルも動く。
+    WindowMove,
 }
 
 /// オン・オフ・逆にする（yamy の `ToggleType`）。

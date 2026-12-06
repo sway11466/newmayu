@@ -14,8 +14,8 @@ use std::collections::HashSet;
 
 use crate::model::{
     Action, BasicMod, Config, DialogKind, Edge, EdgeSpec, EventKind, Func, Gravity, Key, KeymapId,
-    LockMod, LockSpec, LockState, ModMode, ModSpec, MonitorFrom, ScanPrefix, ShowCommand, StrArg,
-    Target, ToWindow, Toggle, WindowOp,
+    LockMod, LockSpec, LockState, ModMode, ModSpec, MonitorFrom, MouseHookType, ScanPrefix,
+    ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
 };
 
 /// yamy の `Modifier::Type` の並び（ビットの位置）。
@@ -400,6 +400,14 @@ fn func_text(f: Func) -> String {
         ),
         Func::MouseMove { dx, dy } => func("MouseMove", &[dx.to_string(), dy.to_string()]),
         Func::MouseWheel(d) => func("MouseWheel", &[d.to_string()]),
+        Func::MouseHook { kind, param } => {
+            let kind = match kind {
+                MouseHookType::None => "None",
+                MouseHookType::Wheel => "Wheel",
+                MouseHookType::WindowMove => "WindowMove",
+            };
+            func("MouseHook", &[kind.to_string(), param.to_string()])
+        }
         Func::Undefined => "&Undefined".to_string(),
         Func::PostMessage {
             to,
@@ -976,6 +984,13 @@ mod tests {
         assert_eq!(f(Func::WindowSetAlpha(80)), "&WindowSetAlpha(80) ");
         assert_eq!(f(Func::MouseMove { dx: 1, dy: -1 }), "&MouseMove(1, -1) ");
         assert_eq!(f(Func::MouseWheel(-120)), "&MouseWheel(-120) ");
+        assert_eq!(
+            f(Func::MouseHook {
+                kind: MouseHookType::WindowMove,
+                param: -2
+            }),
+            "&MouseHook(WindowMove, -2) "
+        );
     }
 
     #[test]

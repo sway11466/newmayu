@@ -52,15 +52,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetCursorPos, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, WM_SYSCOMMAND, WS_CHILD, WS_EX_LAYERED, WS_EX_MDICHILD,
-    WS_EX_TOPMOST,
+    WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
 use windows::core::{BOOL, PCWSTR};
 
 use crate::engine::Output;
 use crate::model::{
-    ForegroundMatch, Func, Gravity, MonitorFrom, ShellExecute, ShowCommand, Target, ToWindow,
-    Toggle, WindowOp,
+    ForegroundMatch, Func, Gravity, MonitorFrom, MouseHookType, ShellExecute, ShowCommand, Target,
+    ToWindow, Toggle, WindowOp,
 };
 
 /// 縦／横最大化でどちらを広げているか（横・縦・両方）。
@@ -119,6 +119,11 @@ impl WindowOps {
     }
 
     fn exec(&mut self, focus: HWND, func: Func) {
+        // フォーカス窓が無くても効く（None で元に戻せるように）
+        if let Func::MouseHook { kind, param } = func {
+            mouse_hook(focus, kind, param);
+            return;
+        }
         if focus.0.is_null() {
             return;
         }
@@ -293,24 +298,8 @@ impl WindowOps {
                     let _ = unsafe { SetCursorPos(pt.x + dx, pt.y + dy) };
                 }
             }
-            Func::MouseWheel(delta) => {
-                // yamy の mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0) と同じ
-                let input = INPUT {
-                    r#type: INPUT_MOUSE,
-                    Anonymous: INPUT_0 {
-                        mi: MOUSEINPUT {
-                            dx: 0,
-                            dy: 0,
-                            mouseData: delta as u32,
-                            dwFlags: MOUSEEVENTF_WHEEL,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                };
-                // SAFETY: input は有効な INPUT。
-                let _ = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
-            }
+            Func::MouseWheel(delta) => wheel(delta),
+            Func::MouseHook { .. } => unreachable!("上で実行済み"),
         }
     }
 
@@ -531,6 +520,75 @@ pub(crate) fn toplevel(mut hwnd: HWND, want_mdi: bool) -> (Option<HWND>, bool) {
     } else {
         (Some(hwnd), false)
     }
+}
+
+/// ホイールを回す（yamy の `mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0)`）。
+pub fn wheel(delta: i32) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    // SAFETY: input は有効な INPUT。
+    let _ = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// `&MouseHook`（yamy の `funcMouseHook`）。今のカーソルの位置と、動かす窓を覚える。
+fn mouse_hook(focus: HWND, kind: MouseHookType, param: i32) {
+    let mut pt = POINT::default();
+    // SAFETY: pt は有効な POINT。
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let target = match kind {
+        MouseHookType::WindowMove => {
+            // 2 / -2 はカーソルの下の窓、ほかはフォーカス窓。負なら MDI 子窓
+            let from = if param == 2 || param == -2 {
+                // SAFETY: 単純な API。
+                unsafe { WindowFromPoint(pt) }
+            } else {
+                focus
+            };
+            toplevel(from, param < 0).0
+        }
+        MouseHookType::None | MouseHookType::Wheel => None,
+    };
+    let target = target.map_or(0, |h| h.0 as isize);
+    crate::mouse::set_move_hook(kind, param, (pt.x, pt.y), target);
+}
+
+/// `&MouseHook(WindowMove, …)` の間のマウスの移動 1 回分。窓を dx, dy だけ動かす。
+/// 動かせたら true（yamy の `mouseDetour` の `MouseHookType_WindowMove`）。
+pub fn mouse_hook_move_window(target: isize, dx: i32, dy: i32, mdi: bool) -> bool {
+    let hwnd = HWND(target as *mut _);
+    let mut rc = RECT::default();
+    // SAFETY: rc は有効な RECT。窓が無ければ失敗が返る。
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+        return false;
+    }
+    let mut p = POINT {
+        x: rc.left,
+        y: rc.top,
+    };
+    if mdi {
+        // MDI 子窓の位置は、親のクライアント座標で指定する
+        // SAFETY: 有効な窓ハンドル（親が無ければ失敗が返る）。
+        let Ok(parent) = (unsafe { GetParent(hwnd) }) else {
+            return false;
+        };
+        // SAFETY: p は有効な POINT。
+        if parent.0.is_null() || !unsafe { ScreenToClient(parent, &mut p) }.as_bool() {
+            return false;
+        }
+    }
+    async_move(hwnd, p.x.wrapping_add(dx), p.y.wrapping_add(dy));
+    true
 }
 
 /// `&WindowMove` / `&WindowMoveTo` / `&WindowClingTo…`（yamy の `funcWindowMoveTo`）。

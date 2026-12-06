@@ -124,7 +124,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 |---|---|---|---|
 | `&MouseMove(dx, dy)` | カーソルの相対移動 | ○ | |
 | `&MouseWheel(delta)` | ホイールを回す（120 で 1 単位） | ○ | |
-| `&MouseHook(type, parameter)` | マウスの動きをホイール（Wheel）や窓の移動（WindowMove）に変える。None で戻す | × | |
+| `&MouseHook(type, parameter)` | マウスの動きをホイール（Wheel）や窓の移動（WindowMove）に変える。None で戻す | ○ | |
 | `&ClipboardCopy(文字列)` | 文字列をクリップボードへ | ○ | |
 | `&ClipboardUpcaseWord` / `&ClipboardDowncaseWord` | クリップボードの文字列を大文字 / 小文字に | ○ | |
 | `&SetImeStatus([on\|off\|toggle])` | IME のオン・オフ | ○ | |

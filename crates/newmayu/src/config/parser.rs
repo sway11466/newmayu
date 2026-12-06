@@ -64,9 +64,9 @@ use super::vkeys::vk_by_name;
 use crate::describe;
 use crate::model::{
     Action, BasicMod, Config, DialogKind, EdgeSpec, EventKind, ForegroundMatch, Func, Gravity,
-    HelpText, Key, Keymap, KeymapId, LockMod, LockSpec, ModMode, ModSpec, MonitorFrom, ScanCode,
-    ScanPrefix, ShellExecute, ShowCommand, StrArg, Subst, Target, ToWindow, Toggle, WindowMatch,
-    WindowOp,
+    HelpText, Key, Keymap, KeymapId, LockMod, LockSpec, ModMode, ModSpec, MonitorFrom,
+    MouseHookType, ScanCode, ScanPrefix, ShellExecute, ShowCommand, StrArg, Subst, Target,
+    ToWindow, Toggle, WindowMatch, WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -717,6 +717,26 @@ impl Args<'_> {
                     )),
                 }
             }
+        }
+    }
+
+    fn mouse_hook_type(&self, i: usize) -> Result<MouseHookType> {
+        let Some(t) = self.args.get(i) else {
+            return self.loader.err(format!(
+                "`&{}`: {} 番目の引数（種類）が無い",
+                self.fname,
+                i + 1
+            ));
+        };
+        let name = self.loader.name_of(t)?;
+        match lower(&name).as_str() {
+            "none" => Ok(MouseHookType::None),
+            "wheel" => Ok(MouseHookType::Wheel),
+            "windowmove" => Ok(MouseHookType::WindowMove),
+            _ => self.loader.err(format!(
+                "`&{}`: 種類は None Wheel WindowMove のどれか: `{name}`",
+                self.fname
+            )),
         }
     }
 
@@ -2118,7 +2138,7 @@ impl Loader {
             "windowmove" | "windowresizeto" | "windowmonitor" => 3,
             "windowmonitorto" => 4,
             "windowmoveto" => 4,
-            "mousemove" => 2,
+            "mousemove" | "mousehook" => 2,
             "mousewheel" | "setimestatus" => 1,
             "windowtoggletopmost"
             | "windowredraw"
@@ -2210,6 +2230,10 @@ impl Loader {
                 dy: a.int(1)?,
             },
             "mousewheel" => Func::MouseWheel(a.int(0)?),
+            "mousehook" => Func::MouseHook {
+                kind: a.mouse_hook_type(0)?,
+                param: a.int(1)?,
+            },
             _ => unreachable!("上の max の表と同じ名前の集合"),
         };
         Ok(Some(f))
@@ -5986,13 +6010,25 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn mouse_hook_is_not_supported() {
-        // key A = &MouseHook(Wheel, 12)
-        assert!(
-            load_err("key A = &MouseHook(Wheel, 12)")
-                .message
-                .contains("`&MouseHook` は未対応")
+    fn mouse_hook_reads_the_type_and_the_number() {
+        let c =
+            load_ok("key A = &MouseHook(Wheel, -5) &MouseHook(windowmove, 2) &MouseHook(None, 0)");
+        let hook = |kind, param| Action::Func(Func::MouseHook { kind, param });
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                hook(MouseHookType::Wheel, -5),
+                hook(MouseHookType::WindowMove, 2),
+                hook(MouseHookType::None, 0),
+            ]
         );
+        assert!(
+            load_err("key A = &MouseHook(Drag, 1)")
+                .message
+                .contains("種類")
+        );
+        assert!(load_err("key A = &MouseHook").message.contains("種類"));
+        assert!(load_err("key A = &MouseHook(Wheel)").message.contains("数"));
     }
 
     #[test]

@@ -159,6 +159,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
 /// マウスのフック（`def option mouse-event`。yamy の `mouseDetour`）。
 /// ボタン・ホイールをキーとしてエンジンに渡し、元の操作は流さない。移動は流す。
+/// `&MouseHook` を呼んだ後は、移動をホイールの回転や窓の移動に変える。
 /// 一時停止中、設定を読めていないとき、注入された操作には触らない。
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let active = !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed);
@@ -173,6 +174,25 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     .into_iter()
                     .all(|input| tx.send(Event::Key(input)).is_ok())
             });
+            // `&MouseHook`: マウスの移動をホイールの回転や窓の移動に変える
+            let at = (m.pt.x, m.pt.y);
+            match mouse::move_action(wparam.0 as u32, at) {
+                mouse::MoveAction::Pass => {}
+                mouse::MoveAction::Wheel(delta) => {
+                    window::wheel(delta);
+                    return LRESULT(1);
+                }
+                mouse::MoveAction::WindowMove {
+                    target,
+                    dx,
+                    dy,
+                    mdi,
+                } => {
+                    if window::mouse_hook_move_window(target, dx, dy, mdi) {
+                        mouse::window_moved(at);
+                    }
+                }
+            }
             if swallow && sent {
                 return LRESULT(1);
             }

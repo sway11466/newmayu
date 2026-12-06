@@ -287,6 +287,7 @@ key C-S-h = $Hello</pre>
 <tr><th>関数</th><th>意味</th></tr>
 <tr><td><code>&amp;MouseMove(dx, dy)</code></td><td>マウスのカーソルを動かします。</td></tr>
 <tr><td><code>&amp;MouseWheel(量)</code></td><td>ホイールを回します（120 で 1 つ分）。</td></tr>
+<tr><td><code>&amp;MouseHook(種類, 数)</code></td><td>この後のマウスの動きを、ホイールの回転（<code>Wheel</code>。数は倍率）や窓の移動（<code>WindowMove</code>。数が 1 ならアクティブな窓、2 ならカーソルの下の窓）に変えます。<code>None</code> で元に戻します。<code>def option mouse-event</code> が要ります。</td></tr>
 <tr><td><code>&amp;ClipboardCopy(文字列)</code></td><td>文字列をクリップボードに入れます。</td></tr>
 <tr><td><code>&amp;ClipboardUpcaseWord</code> / <code>&amp;ClipboardDowncaseWord</code></td><td>クリップボードの文字列を大文字 / 小文字にします。</td></tr>
 <tr><td><code>&amp;SetImeStatus([on|off|toggle])</code></td><td>IME をオン / オフにします。</td></tr>
