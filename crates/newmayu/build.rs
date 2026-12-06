@@ -52,4 +52,8 @@ fn main() {
     );
     let time = format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
     println!("cargo:rustc-env=NEWMAYU_BUILT_BY={user}@{host} ({date} {time}, {compiler})");
+    // バージョン情報の画面では 3 行に分けて出す
+    println!("cargo:rustc-env=NEWMAYU_BUILT_WHO={user}@{host}");
+    println!("cargo:rustc-env=NEWMAYU_BUILT_AT={date} {time}");
+    println!("cargo:rustc-env=NEWMAYU_COMPILER={compiler}");
 }

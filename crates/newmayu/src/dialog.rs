@@ -32,6 +32,7 @@ pub(crate) const BS_DEFPUSHBUTTON: u32 = 0x1;
 pub(crate) const BS_GROUPBOX: u32 = 0x7;
 pub(crate) const ES_AUTOHSCROLL: u32 = 0x80;
 pub(crate) const SS_LEFT: u32 = 0x0;
+pub(crate) const SS_ICON: u32 = 0x3;
 pub(crate) const LVS_REPORT: u32 = 0x1;
 pub(crate) const LVS_SINGLESEL: u32 = 0x4;
 pub(crate) const LVS_SHOWSELALWAYS: u32 = 0x8;

@@ -31,6 +31,7 @@
 //! - 「調査」: 調査ダイアログとログダイアログを出す
 //! - 「ログ」: ログダイアログを出す
 //! - 「チェック」: 押されているキーとオンのロックをログに出す
+//! - 「バージョン」: バージョン情報のダイアログを出す
 //! - 「終了」: メッセージループを抜け、フックを外し、エンジンが押したままにしている
 //!   キーを離し、フック DLL とアイコンを外して終わる
 
@@ -66,6 +67,7 @@ use newmayu::platform;
 use newmayu::setting::{self, Ini, Lookup};
 use newmayu::setting_dialog;
 use newmayu::ui::{self, Command, Tray};
+use newmayu::version_dialog;
 use newmayu::window::{self, WindowOps};
 use newmayu::{log, log_detail};
 use newmayu_ipc::{
@@ -678,6 +680,9 @@ fn main() -> ExitCode {
     if let Err(e) = investigate_dialog::create() {
         return fatal(&e);
     }
+    if let Err(e) = version_dialog::create() {
+        return fatal(&e);
+    }
     // キーの割り当ての画面が読み直す、最初に読んだ `.mayu`、それが設定に書いてあるパスか、
     // シンボル。読めなければ空
     let mut source = (PathBuf::new(), false, Vec::new());
@@ -788,6 +793,7 @@ fn main() -> ExitCode {
             Command::Investigate => investigate_dialog::show(),
             Command::Log => log_dialog::show(),
             Command::Check => investigate::check_keystate(),
+            Command::Version => version_dialog::show(),
             Command::Keyboard => keyboard::show(),
             Command::Pause(p) => {
                 PAUSED.store(p, Ordering::Relaxed);
@@ -812,12 +818,16 @@ fn main() -> ExitCode {
     let mut msg = MSG::default();
     // SAFETY: msg は有効な MSG。
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-        // 調査・ログのダイアログのキー操作（Tab など）はダイアログに任せる（yamy と同じ）
-        if [investigate_dialog::hwnd(), log_dialog::hwnd()]
-            .into_iter()
-            .flatten()
-            // SAFETY: h はこのスレッドで作ったダイアログ。msg は GetMessageW が埋めた MSG。
-            .any(|h| unsafe { IsDialogMessageW(h, &msg) }.as_bool())
+        // 調査・ログ・バージョン情報のダイアログのキー操作（Tab など）はダイアログに任せる（yamy と同じ）
+        if [
+            investigate_dialog::hwnd(),
+            log_dialog::hwnd(),
+            version_dialog::hwnd(),
+        ]
+        .into_iter()
+        .flatten()
+        // SAFETY: h はこのスレッドで作ったダイアログ。msg は GetMessageW が埋めた MSG。
+        .any(|h| unsafe { IsDialogMessageW(h, &msg) }.as_bool())
         {
             continue;
         }
@@ -837,6 +847,7 @@ fn main() -> ExitCode {
         log!("エンジンスレッドが {QUIT_WAIT:?} 以内に終わらなかった");
     }
     drop(hook_dll);
+    version_dialog::destroy();
     investigate_dialog::destroy();
     log_dialog::destroy();
     drop(tray);

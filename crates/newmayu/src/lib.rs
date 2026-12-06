@@ -11,6 +11,7 @@
 //! - `setting`: 設定の一覧（`yamy.ini`）
 //! - `setting_dialog`: 設定ダイアログ（一覧の追加・編集・削除・並べ替え）
 //! - `log_dialog`: ログダイアログ（ログの表示・クリア・フォント・詳細）
+//! - `version_dialog`: バージョン情報のダイアログ
 //! - `ui`     : タスクトレイのアイコンとメニュー
 //! - `investigate`: 調査用の `&関数`（`&WindowIdentify`・`&InvestigateCommand`）の Win32 側
 //! - `vk2tchar`: 仮想キーコードの名前の表（トレイの「チェック」用）
@@ -48,5 +49,6 @@ pub mod setting;
 pub mod setting_dialog;
 pub mod srcedit;
 pub mod ui;
+pub mod version_dialog;
 pub mod vk2tchar;
 pub mod window;
