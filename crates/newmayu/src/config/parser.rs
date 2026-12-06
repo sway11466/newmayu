@@ -47,7 +47,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`delay-of !!!` 以外の `def option`、上記以外の `&関数`、割当修飾の T- TS-）は
+//! これ以外（`KL-` と `delay-of !!!` 以外の `def option`、上記以外の `&関数`、割当修飾の T- TS-）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
@@ -305,6 +305,8 @@ struct Loader {
     substs: Vec<Subst>,
     /// `def option delay-of !!! = N`。
     one_shot_repeatable_delay: u32,
+    /// `def option KL- = 値`。
+    correct_kana_lock_handling: bool,
     keymaps: Vec<KeymapBuild>,
     /// `include` のファイルを探すフォルダ。上から順（[`home_directories`]）。
     homes: Vec<PathBuf>,
@@ -798,6 +800,7 @@ impl Loader {
             sync: None,
             substs: Vec::new(),
             one_shot_repeatable_delay: 0,
+            correct_kana_lock_handling: false,
             keymaps: vec![global],
             homes: Vec::new(),
             keymap_names,
@@ -1063,13 +1066,23 @@ impl Loader {
         }
     }
 
-    /// `def option 名前 … = 値`（yamy の `load_DEFINE_OPTION`）。読めるのは `delay-of !!!` だけ。
+    /// `def option 名前 … = 値`（yamy の `load_DEFINE_OPTION`）。読めるのは `KL-` と `delay-of !!!`。
     fn load_def_option(&mut self, cur: &mut Cur) -> Result<()> {
         let name = match cur.next() {
             Some(Token::Name(n)) => n.clone(),
             Some(t) => t.to_string(),
             None => return self.err("def option の後は名前"),
         };
+        if name.eq_ignore_ascii_case("KL-") {
+            self.expect_sym(cur, "=")?;
+            // yamy と同じく、`false`（大文字小文字を問わない。`"false"` も）だけがオフ。ほかは何でもオン
+            self.correct_kana_lock_handling = match cur.next() {
+                Some(Token::Name(v) | Token::Str(v)) => !v.eq_ignore_ascii_case("false"),
+                Some(_) => true,
+                None => return self.err("`def option KL- =` の後は値"),
+            };
+            return self.expect_end(cur);
+        }
         if !name.eq_ignore_ascii_case("delay-of") {
             return self.err(format!("`def option {name}` は未対応"));
         }
@@ -2533,6 +2546,7 @@ impl Loader {
         }
         let mut config = Config::new(resolved);
         config.one_shot_repeatable_delay = self.one_shot_repeatable_delay;
+        config.correct_kana_lock_handling = self.correct_kana_lock_handling;
         for (i, keys) in self.def_mods.iter().enumerate() {
             config.def_mod(BasicMod::ALL[i], keys.iter().copied());
         }
@@ -2989,6 +3003,24 @@ mod tests {
     #[test]
     fn a_bang_without_a_key_name_is_an_error() {
         assert!(load_err("mod alt = !!!").message.contains("キー名"));
+    }
+
+    #[test]
+    fn option_kl_is_read() {
+        assert!(!load_ok("key A = B").correct_kana_lock_handling);
+        assert!(load_ok("def option KL- = enable").correct_kana_lock_handling);
+        assert!(load_ok("def option KL- = true").correct_kana_lock_handling);
+        assert!(load_ok("def option KL- = 0").correct_kana_lock_handling);
+        // `false` だけがオフ
+        assert!(!load_ok("def option KL- = false").correct_kana_lock_handling);
+        assert!(!load_ok("def option KL- = FALSE").correct_kana_lock_handling);
+        assert!(!load_ok("def option KL- = \"false\"").correct_kana_lock_handling);
+        // 後に書いたものが勝つ
+        assert!(
+            !load_ok("def option KL- = enable\ndef option KL- = false").correct_kana_lock_handling
+        );
+        assert!(load_err("def option KL- enable").message.contains("`=`"));
+        assert!(load_err("def option KL- =").message.contains("値"));
     }
 
     #[test]
@@ -5893,16 +5925,6 @@ key A = &Prefix(Sub, yes)"
     fn touchpad_sticky_prefix_is_not_supported() {
         // key TS-A = B
         assert!(load_err("key TS-A = B").message.contains("未対応"));
-    }
-
-    #[test]
-    fn def_option_kana_lock_is_not_supported() {
-        // def option KL- = enable
-        assert!(
-            load_err("def option KL- = enable")
-                .message
-                .contains("未対応")
-        );
     }
 
     #[test]

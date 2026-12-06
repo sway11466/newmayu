@@ -9,8 +9,8 @@
 use std::path::PathBuf;
 
 use newmayu_ipc::{
-    MAILSLOT_NAME, MAX_SIZE, NOTIFY_COMMAND_OFFSET, Notify, SYNC_SHARE_NAME, SYNC_SHARE_SIZE,
-    write_sync_share,
+    CORRECT_KANA_LOCK_OFFSET, MAILSLOT_NAME, MAX_SIZE, NOTIFY_COMMAND_OFFSET, Notify,
+    SYNC_SHARE_NAME, SYNC_SHARE_SIZE, write_sync_share,
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::ReadFile;
@@ -119,14 +119,14 @@ impl Drop for Mailslot {
 // HANDLE を別スレッドで読むため。ハンドルはプロセス内で共有できる。
 unsafe impl Send for Mailslot {}
 
-/// `&Sync` の同期キーを DLL に知らせる共有メモリ。本体が作り、`def sync` の値を書く。
+/// `&Sync` の同期キーなどを DLL に知らせる共有メモリ。本体が作り、`def sync` と `def option KL-` の値を書く。
 pub struct SyncShare {
     handle: HANDLE,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
 }
 
 impl SyncShare {
-    pub fn create(key: Option<Key>) -> Result<SyncShare, String> {
+    pub fn create(key: Option<Key>, correct_kana_lock: bool) -> Result<SyncShare, String> {
         // SAFETY: 名前は NUL 終端の UTF-16。ページングファイルに取る小さな領域。
         let handle = unsafe {
             CreateFileMappingW(
@@ -148,6 +148,7 @@ impl SyncShare {
         }
         let s = SyncShare { handle, view };
         s.set(key);
+        s.set_correct_kana_lock(correct_kana_lock);
         // 前に動いた newmayu の値が残っていることがある（ほかのアプリに残ったフック DLL が
         // 共有メモリを開いたままだと消えない）。yamy と同じく、記録しない状態から始める
         let p = (s.view.Value as *mut u8).wrapping_add(NOTIFY_COMMAND_OFFSET) as *mut u32;
@@ -171,6 +172,13 @@ impl SyncShare {
             p.add(1)
                 .write_volatile(u32::from_le_bytes(buf[4..8].try_into().unwrap()));
         }
+    }
+
+    /// `def option KL-` がオンかを書く（設定の再読込で変わったとき用）。
+    pub fn set_correct_kana_lock(&self, on: bool) {
+        let p = (self.view.Value as *mut u8).wrapping_add(CORRECT_KANA_LOCK_OFFSET) as *mut u32;
+        // SAFETY: view は SYNC_SHARE_SIZE バイトの書ける領域。p はその中の u32 にそろった位置。
+        unsafe { p.write_volatile(u32::from(on).to_le()) };
     }
 
     /// `&InvestigateCommand`: 窓に届く `WM_COMMAND` を DLL に知らせさせるかを切り替える。切り替えた後の値を返す。

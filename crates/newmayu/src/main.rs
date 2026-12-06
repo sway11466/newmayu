@@ -495,6 +495,7 @@ fn engine_thread(config: Config, rx: Receiver<Event>, sync_share: SyncShare, hel
                 }
                 pressed = Pressed::default();
                 sync_share.set(config.sync);
+                sync_share.set_correct_kana_lock(config.correct_kana_lock_handling);
                 // yamy と同じく、鍵の状態（IME・L0-〜L9- など）は読み直しても続ける
                 let locks = engine.locks();
                 engine = Engine::new(*config);
@@ -704,7 +705,7 @@ fn main() -> ExitCode {
     });
 
     // &Sync の同期キーを DLL に知らせる共有メモリ。DLL を入れる前に作る
-    let sync_share = match SyncShare::create(config.sync) {
+    let sync_share = match SyncShare::create(config.sync, config.correct_kana_lock_handling) {
         Ok(s) => s,
         Err(e) => return fatal(&e),
     };

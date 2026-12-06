@@ -24,7 +24,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `def sync = スキャンコード` | `&Sync` で Windows に送るキー | ○ | |
 | `def alias 別名 = キー名` | キーの別名。既存のキー名と同じなら別名が勝つ | ○ | |
 | `def subst キー = キー…` | キーマップで変換する前に入力キーを置き換える。右側は先頭のキーだけが効く | ○ | |
-| `def option KL- = enable` | フォーカス移動時に IME を on/off して、カナロックの状態を正しく取る | × | |
+| `def option KL- = enable` | フォーカス移動時に IME を on/off して、カナロックの状態を正しく取る | ○ | |
 | `def option delay-of !!! = N` | `!!!` のキーリピートが始まるまで無視するリピート回数 | ○ | |
 | `def option sts4mayu = enable` / `cts4mayu` | タッチパッドの `T-` `TS-` 修飾を有効にする（別 DLL が要る） | × | |
 | `def option mouse-event = true` | yamy 固有。マウス操作を E1- の擬似スキャンコード（Drag E1-0x00、LButton E1-0x01、RButton 0x02、MButton 0x03、WheelForward 0x04、WheelBackward 0x05、XButton1 0x06、XButton2 0x07、TiltRight 0x08、TiltLeft 0x09）のキーとして割り付けられるようにする | × | |
@@ -158,7 +158,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | ログダイアログ | 動作のログ。閉じる / ログのクリア / フォントの変更 / 詳細 | ○ | yamy は「フォントの変更」で選んだフォントをログの欄ではなくダイアログに付け、次に起動するまでログの文字が変わらない。バグと想定し、すぐ変わる（期待する動作）に変えた。ログの文言は newmayu のもの |
 | 32 ビットプロセス | yamyd32.exe を別に起こしてフックを入れる | × | parking lot |
 | 画面ロック中 | 置換は働かない。ロック前に押していたキーが押しっぱなしになることがある（私家版は復帰時にモディファイヤを離す） | 未確認 | |
-| NLS キーのエスケープ | 半角/全角・英数・ひらがな・無変換は WH_KEYBOARD_LL の前に処理されるため正しくフックできない。Scancode Map で別キーに置き換える回避策（workaround.reg / workaround.mayu）と、動作中だけレジストリを書き換える実験機能（`yamy.ini` の escapeNLSKeys） | × | |
+| NLS キーのエスケープ | 半角/全角・英数・ひらがな・無変換は WH_KEYBOARD_LL の前に処理されるため正しくフックできない。Scancode Map で別キーに置き換える回避策（workaround.reg / workaround.mayu）と、動作中だけレジストリを書き換える実験機能（`yamy.ini` の escapeNLSKeys） | × | escapeNLSKeys は実装しない（yamy との違い：`yamy.ini` に書いてあっても無視する）。キー入替の画面でレジストリの Scancode Map に書き、再起動で反映する（backlog の feature-21） |
 
 ## 6. 案内の窓（&HelpMessage / &HelpVariable）
 

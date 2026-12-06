@@ -1203,6 +1203,8 @@ pub struct Config {
     pub substs: Vec<Subst>,
     /// `def option delay-of !!! = N`。`!!!` のキーが出はじめるまでに無視するキーリピートの回数。
     pub one_shot_repeatable_delay: u32,
+    /// `def option KL- = 値`。フォーカスが来た窓の IME を一度切り替えて戻し、カナロックの状態を正しく取る。
+    pub correct_kana_lock_handling: bool,
     /// `def key` の最初の名前（yamy の `Key::getName`）。`&DescribeBindings` で使う。
     pub key_names: Vec<(Key, String)>,
     /// `def key` と `def alias` の名前の全部（小文字）。画面で打ったキー名を引くのに使う。
@@ -1218,6 +1220,7 @@ impl Config {
             sync: None,
             substs: Vec::new(),
             one_shot_repeatable_delay: 0,
+            correct_kana_lock_handling: false,
             key_names: Vec::new(),
             names: Vec::new(),
         }

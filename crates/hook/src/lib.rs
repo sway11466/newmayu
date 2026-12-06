@@ -24,8 +24,8 @@ use newmayu_ipc::{
     CAPS_LOCK, COMMAND_MESSAGE_NAME, COMMAND_NOTIFY_NAME, COMMAND_RECENTER, COMMAND_SET_IME_STATUS,
     COMMAND_SET_IME_STRING, Header, IME_COMPOSING, IME_OPEN, IME_STRING_PIPE_NAME, KANA_LOCK, Kind,
     MAILSLOT_NAME, MAX_NAME, MAX_SIZE, NUM_LOCK, SCROLL_LOCK, SHOW_MAXIMIZED, SHOW_MDI,
-    SHOW_MINIMIZED, SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_notify_command, read_sync_share,
-    write_command, write_focus, write_lock,
+    SHOW_MINIMIZED, SYNC_SHARE_NAME, SYNC_SHARE_SIZE, read_correct_kana_lock, read_notify_command,
+    read_sync_share, write_command, write_focus, write_lock,
 };
 use windows::Win32::Foundation::{
     CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HINSTANCE, HWND, INVALID_HANDLE_VALUE,
@@ -203,6 +203,9 @@ fn on_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, cause_ba
         }
         WM_SETFOCUS => {
             IN_MENU.store(false, Ordering::Relaxed);
+            if share().is_some_and(read_correct_kana_lock) {
+                correct_kana_lock(hwnd);
+            }
             notify_focus(false, cause_base + 6);
             refresh_open_status(hwnd, cause_base + 5, true);
         }
@@ -588,6 +591,23 @@ fn context_has_composition(thread_mgr: &ITfThreadMgr) -> windows::core::Result<b
         let mut fetched = 0;
         compositions.Next(&mut first, &mut fetched)?;
         Ok(fetched > 0)
+    }
+}
+
+/// `def option KL-`: IME を今と逆にして、すぐ元に戻す。これで `VK_KANA` の状態が正しくなる
+/// （yamy の hook.cpp の `WM_SETFOCUS`）。
+fn correct_kana_lock(hwnd: HWND) {
+    // SAFETY: hwnd はメッセージの宛先。コンテキストは必ず返す。
+    let himc = unsafe { ImmGetContext(hwnd) };
+    if himc.0.is_null() {
+        return;
+    }
+    // SAFETY: 直前に得た有効なコンテキスト。
+    unsafe {
+        let open = ImmGetOpenStatus(himc).as_bool();
+        let _ = ImmSetOpenStatus(himc, !open);
+        let _ = ImmSetOpenStatus(himc, open);
+        let _ = ImmReleaseContext(hwnd, himc);
     }
 }
 

@@ -42,11 +42,11 @@ pub const COMMAND_SET_IME_STRING: usize = 4;
 /// `&SetImeString` の文字列を渡す名前付きパイプの名前。本体が作って書き、DLL が開いて読む。
 pub const IME_STRING_PIPE_NAME: &str = r"\\.\pipe\newmayu-ime-string";
 
-/// 同期キーと `&InvestigateCommand` の状態を DLL に知らせる共有メモリの名前。本体が作り、DLL が読む。
+/// 同期キー・`&InvestigateCommand` の状態・`def option KL-` を DLL に知らせる共有メモリの名前。本体が作り、DLL が読む。
 pub const SYNC_SHARE_NAME: &str = r"Local\newmayu-sync";
-/// 共有メモリの中身: `[u32 スキャンコード][u32 拡張(E0/E1)なら 1][u32 WM_COMMAND を知らせるなら 1]`（LE）。
-/// スキャンコード 0 = 同期キー無し。
-pub const SYNC_SHARE_SIZE: usize = 12;
+/// 共有メモリの中身: `[u32 スキャンコード][u32 拡張(E0/E1)なら 1][u32 WM_COMMAND を知らせるなら 1]
+/// [u32 def option KL- がオンなら 1]`（LE）。スキャンコード 0 = 同期キー無し。
+pub const SYNC_SHARE_SIZE: usize = 16;
 
 pub fn write_sync_share(buf: &mut [u8; SYNC_SHARE_SIZE], scan: u32, extended: bool) {
     buf[0..4].copy_from_slice(&scan.to_le_bytes());
@@ -59,6 +59,14 @@ pub const NOTIFY_COMMAND_OFFSET: usize = 8;
 /// `WM_COMMAND` を知らせるか。
 pub fn read_notify_command(b: &[u8; SYNC_SHARE_SIZE]) -> bool {
     u32::from_le_bytes(b[8..12].try_into().unwrap()) != 0
+}
+
+/// 共有メモリの中の、`def option KL-` がオンかの位置。
+pub const CORRECT_KANA_LOCK_OFFSET: usize = 12;
+
+/// `def option KL-` がオンか。
+pub fn read_correct_kana_lock(b: &[u8; SYNC_SHARE_SIZE]) -> bool {
+    u32::from_le_bytes(b[12..16].try_into().unwrap()) != 0
 }
 
 /// `(スキャンコード, 拡張)`。
@@ -312,9 +320,13 @@ mod tests {
         assert!(!read_notify_command(&s));
         s[NOTIFY_COMMAND_OFFSET] = 1;
         assert!(read_notify_command(&s));
-        // 同期キーを書いても WM_COMMAND を知らせるかは変わらない
+        assert!(!read_correct_kana_lock(&s));
+        s[CORRECT_KANA_LOCK_OFFSET] = 1;
+        assert!(read_correct_kana_lock(&s));
+        // 同期キーを書いても、ほかの 2 つは変わらない
         write_sync_share(&mut s, 0x7e, false);
         assert!(read_notify_command(&s));
+        assert!(read_correct_kana_lock(&s));
     }
 
     #[test]
