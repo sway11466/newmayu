@@ -25,6 +25,7 @@ pub(crate) const WS_BORDER: u32 = 0x0080_0000;
 pub(crate) const WS_TABSTOP: u32 = 0x0001_0000;
 pub(crate) const WS_GROUP: u32 = 0x0002_0000;
 pub(crate) const DS_SETFONT: u32 = 0x40;
+pub(crate) const DS_MODALFRAME: u32 = 0x80;
 pub(crate) const DS_CENTERMOUSE: u32 = 0x1000;
 pub(crate) const BS_PUSHBUTTON: u32 = 0x0;
 pub(crate) const BS_DEFPUSHBUTTON: u32 = 0x1;

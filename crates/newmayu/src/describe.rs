@@ -13,8 +13,9 @@
 use std::collections::HashSet;
 
 use crate::model::{
-    Action, BasicMod, Config, EdgeSpec, EventKind, Func, Gravity, KeymapId, LockMod, LockSpec,
-    ModMode, ModSpec, MonitorFrom, ShowCommand, StrArg, Target, ToWindow, Toggle, WindowOp,
+    Action, BasicMod, Config, DialogKind, Edge, EdgeSpec, EventKind, Func, Gravity, Key, KeymapId,
+    LockMod, LockSpec, LockState, ModMode, ModSpec, MonitorFrom, ScanPrefix, ShowCommand, StrArg,
+    Target, ToWindow, Toggle, WindowOp,
 };
 
 /// yamy の `Modifier::Type` の並び（ビットの位置）。
@@ -103,6 +104,31 @@ impl YamyMod {
         m
     }
 
+    /// 入力されたキーの修飾（yamy の `getCurrentModifiers`）。押し・離しと鍵は問う。
+    fn of_input(mods: ModSpec, edge: Edge, locks: LockState) -> YamyMod {
+        let mut m = YamyMod {
+            pressed: 0,
+            dontcare: 0,
+        };
+        for b in BasicMod::ALL {
+            if mods.is_dontcare(b) {
+                m.dontcare |= 1 << basic_bit(b);
+            } else if mods.is_pressed(b) {
+                m.pressed |= 1 << basic_bit(b);
+            }
+        }
+        m.pressed |= match edge {
+            Edge::Down => 1 << bit::DOWN,
+            Edge::Up => 1 << bit::UP,
+        };
+        for l in LockMod::ALL {
+            if locks.contains(l) {
+                m.pressed |= 1 << lock_bit(l);
+            }
+        }
+        m
+    }
+
     /// `event` の修飾（全部問わない）。
     fn event() -> YamyMod {
         YamyMod {
@@ -160,6 +186,30 @@ impl YamyMod {
             .map(|(_, s)| *s)
             .collect()
     }
+}
+
+/// キーのスキャンコードの並び（yamy の `outputToLog` の前半）。
+pub fn scan_codes_text(key: Key) -> String {
+    key.codes()
+        .iter()
+        .map(|sc| {
+            let prefix = match sc.prefix {
+                ScanPrefix::E0 => "E0-",
+                ScanPrefix::E1 => "E1-",
+                ScanPrefix::None => "   ",
+            };
+            format!("{prefix}0x{:02x} ", sc.code)
+        })
+        .collect()
+}
+
+/// 入力されたキーの 1 行（yamy の `outputToLog`）。スキャンコードと、そのときの修飾を付けたキー名。
+pub fn input_text(key: Key, name: &str, mods: ModSpec, edge: Edge, locks: LockState) -> String {
+    format!(
+        "{}  {}{name}",
+        scan_codes_text(key),
+        YamyMod::of_input(mods, edge, locks).text()
+    )
 }
 
 /// 修飾付きのキー（`C-A` など）。
@@ -474,7 +524,13 @@ pub fn action_text(
                 show(s.show).to_string(),
             ],
         ),
-        Action::MayuDialog(s) => func("MayuDialog", &["log".to_string(), show(*s).to_string()]),
+        Action::MayuDialog(kind, s) => {
+            let kind = match kind {
+                DialogKind::Investigate => "investigate",
+                DialogKind::Log => "log",
+            };
+            func("MayuDialog", &[kind.to_string(), show(*s).to_string()])
+        }
         Action::LogClear => "&LogClear".to_string(),
         Action::InvestigateCommand => "&InvestigateCommand".to_string(),
         Action::LoadSetting(name) => func("LoadSetting", &[str_arg(name)]),
@@ -650,7 +706,9 @@ impl Describer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ForegroundMatch, HelpText, Key, Keymap, ShellExecute, WindowMatch};
+    use crate::model::{
+        ForegroundMatch, HelpText, Key, Keymap, ScanCode, ShellExecute, WindowMatch,
+    };
 
     const A: Key = Key::plain(0x1e);
     const B: Key = Key::plain(0x30);
@@ -772,7 +830,7 @@ mod tests {
             "&ShellExecute(\"open\", \"a b\", \"\", \"\", showNormal) "
         );
         assert_eq!(
-            t(&Action::MayuDialog(ShowCommand::Show)),
+            t(&Action::MayuDialog(DialogKind::Log, ShowCommand::Show)),
             "&MayuDialog(log, show) "
         );
         assert_eq!(
@@ -1101,7 +1159,56 @@ mod tests {
     }
 
     fn dialog(show: ShowCommand) -> String {
-        t(&Action::MayuDialog(show))
+        t(&Action::MayuDialog(DialogKind::Log, show))
+    }
+
+    #[test]
+    fn mayu_dialog_investigate_is_written_by_name() {
+        assert_eq!(
+            t(&Action::MayuDialog(
+                DialogKind::Investigate,
+                ShowCommand::Show
+            )),
+            "&MayuDialog(investigate, show) "
+        );
+    }
+
+    #[test]
+    fn scan_codes_are_written_like_yamy() {
+        let a = Key::plain(0x1e);
+        assert_eq!(scan_codes_text(a), "   0x1e ");
+        assert_eq!(scan_codes_text(Key::e0(0x1d)), "E0-0x1d ");
+        assert_eq!(
+            scan_codes_text(Key::from_codes(&[ScanCode::new(ScanPrefix::E1, 0x1d)]).unwrap()),
+            "E1-0x1d "
+        );
+        let two = Key::from_codes(&[ScanCode::new(ScanPrefix::E1, 0x1d)])
+            .unwrap()
+            .concat(Key::plain(0x45))
+            .unwrap();
+        assert_eq!(scan_codes_text(two), "E1-0x1d    0x45 ");
+    }
+
+    #[test]
+    fn an_input_is_written_with_its_modifiers_like_yamy() {
+        let a = Key::plain(0x1e);
+        let none = ModSpec::none();
+        let off = LockState::empty();
+        assert_eq!(input_text(a, "A", none, Edge::Down, off), "   0x1e   D-A");
+        assert_eq!(input_text(a, "A", none, Edge::Up, off), "   0x1e   U-A");
+        // 押されている修飾と、オンの鍵が付く。問わない修飾（自分自身の修飾）は付かない
+        let mods = none
+            .with(BasicMod::Shift)
+            .with(BasicMod::Mod0)
+            .dontcare(BasicMod::Control);
+        let mut locks = LockState::empty();
+        locks.set(LockMod::Repeat, true);
+        locks.set(LockMod::ImeLock, true);
+        locks.set(LockMod::Lock3, true);
+        assert_eq!(
+            input_text(a, "A", mods, Edge::Down, locks),
+            "   0x1e   D-S-R-IL-M0-L3-A"
+        );
     }
 
     #[test]

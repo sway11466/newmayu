@@ -31,7 +31,7 @@
 //!                                              #        | &Sync | &ClipboardUpcaseWord | &ClipboardDowncaseWord
 //!                                              #        | &HelpMessage(["タイトル" [, "本文"]]) | &HelpVariable("タイトル")
 //!                                              #        | &ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)
-//!                                              #        | &MayuDialog(Log, 窓の出し方) | &LogClear
+//!                                              #        | &MayuDialog(Investigate|Log, 窓の出し方) | &LogClear
 //!                                              #        | &WindowIdentify | &InvestigateCommand | &LoadSetting(["名前"])
 //!                                              #        | &DescribeBindings | &EditNextModifier(修飾)
 //!                                              #        | &EmacsEditKillLineFunc | &EmacsEditKillLinePred(ACTION, ACTION)
@@ -63,9 +63,10 @@ use super::lexer::{Line, Token, tokenize};
 use super::vkeys::vk_by_name;
 use crate::describe;
 use crate::model::{
-    Action, BasicMod, Config, EdgeSpec, EventKind, ForegroundMatch, Func, Gravity, HelpText, Key,
-    Keymap, KeymapId, LockMod, LockSpec, ModMode, ModSpec, MonitorFrom, ScanCode, ScanPrefix,
-    ShellExecute, ShowCommand, StrArg, Subst, Target, ToWindow, Toggle, WindowMatch, WindowOp,
+    Action, BasicMod, Config, DialogKind, EdgeSpec, EventKind, ForegroundMatch, Func, Gravity,
+    HelpText, Key, Keymap, KeymapId, LockMod, LockSpec, ModMode, ModSpec, MonitorFrom, ScanCode,
+    ScanPrefix, ShellExecute, ShowCommand, StrArg, Subst, Target, ToWindow, Toggle, WindowMatch,
+    WindowOp,
 };
 
 /// 最大の include 深さ。循環 include もこれで止まる。
@@ -1763,17 +1764,15 @@ impl Loader {
                             return self.err("`&MayuDialog`: 1 番目の引数（ダイアログ）が無い");
                         };
                         let dialog = self.name_of(t)?;
-                        match lower(&dialog).as_str() {
-                            "log" => {}
-                            "investigate" => {
-                                return self.err("`&MayuDialog(Investigate, …)` は未対応");
-                            }
+                        let kind = match lower(&dialog).as_str() {
+                            "log" => DialogKind::Log,
+                            "investigate" => DialogKind::Investigate,
                             _ => {
                                 return self
                                     .err(format!("`&MayuDialog`: ダイアログが不明: `{dialog}`"));
                             }
-                        }
-                        out.push(Action::MayuDialog(a.show_command(1)?));
+                        };
+                        out.push(Action::MayuDialog(kind, a.show_command(1)?));
                         continue;
                     }
                     if fname.eq_ignore_ascii_case("VK") {
@@ -4086,7 +4085,7 @@ keymap Sub : Global",
             only(global(&c), A).actions,
             vec![
                 Action::Func(Func::WindowIdentify),
-                Action::MayuDialog(ShowCommand::Show)
+                Action::MayuDialog(DialogKind::Log, ShowCommand::Show)
             ]
         );
     }
@@ -4142,7 +4141,7 @@ keymap Sub : Global",
         let c = load_ok(DIALOG_SRC);
         assert_eq!(
             only(global(&c), A).actions,
-            vec![Action::MayuDialog(ShowCommand::ShowNormal)]
+            vec![Action::MayuDialog(DialogKind::Log, ShowCommand::ShowNormal)]
         );
     }
 
@@ -4152,7 +4151,7 @@ keymap Sub : Global",
         let c = load_ok(DIALOG_SRC);
         assert_eq!(
             only(global(&c), B).actions,
-            vec![Action::MayuDialog(ShowCommand::Hide)]
+            vec![Action::MayuDialog(DialogKind::Log, ShowCommand::Hide)]
         );
     }
 
@@ -4164,11 +4163,14 @@ keymap Sub : Global",
     }
 
     #[test]
-    fn mayu_dialog_investigate_is_not_supported() {
-        assert!(
-            load_err("key A = &MayuDialog(Investigate, Show)")
-                .message
-                .contains("未対応")
+    fn mayu_dialog_investigate_is_read() {
+        let c = load_ok("key A = &MayuDialog(Investigate, Show) &MayuDialog(investigate, hide)");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                Action::MayuDialog(DialogKind::Investigate, ShowCommand::Show),
+                Action::MayuDialog(DialogKind::Investigate, ShowCommand::Hide)
+            ]
         );
     }
 

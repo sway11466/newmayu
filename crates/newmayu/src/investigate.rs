@@ -1,8 +1,9 @@
-//! 調査用の `&関数` の Win32 側（yamy の `funcWindowIdentify`、mayu.cpp の `Type_name`、
-//! engine.h の `commandNotify`）。結果はログに出す（ログダイアログで見る）。
+//! 調査用の `&関数` と調査ダイアログの Win32 側（yamy の `funcWindowIdentify`、mayu.cpp の `Type_name`、
+//! engine.h の `commandNotify`、dlginvestigate.cpp）。結果はログに出す（ログダイアログで見る）。
 //!
 //! - `&WindowIdentify`: フォーカス窓がコンソールならここで名前と位置を出す。それ以外はその窓に命令を送り、
 //!   フック DLL が返す名前（[`Kind::Name`](newmayu_ipc::Kind::Name)）を [`log_name`] で出す
+//! - 調査ダイアログの「ウィンドウの調査」: [`identify_target`]。「仮想キーの調査」: [`vkey_line`]
 //! - `&InvestigateCommand` の間: フック DLL が知らせる `WM_COMMAND` / `WM_SYSCOMMAND` を、
 //!   [`log_command`] で `&PostMessage(…)` の形にして出す
 
@@ -15,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, WS_CHILD,
 };
 
+use crate::config::vkeys::VKEYS;
 use crate::window::{post_command, toplevel};
 use crate::{log, log_detail};
 
@@ -118,6 +120,36 @@ pub fn window_identify(focus: HWND) {
         return;
     }
     post_command(focus, COMMAND_NOTIFY_NAME, 0);
+}
+
+/// 調査ダイアログの「ウィンドウの調査」（yamy の `wmTargetNotify`）。`target` はカーソルの下の窓。
+pub fn identify_target(target: HWND) {
+    if let Some(class) = class_name(target)
+        && class.eq_ignore_ascii_case("ConsoleWindowClass")
+    {
+        // コンソールにはフック DLL が入らないので、ここで出す
+        log_detail!("HWND:\t{:x}", target.0 as usize as u32);
+        log!("CLASS:\t{class}");
+        log!("TITLE:\t{}", window_text(target));
+        return;
+    }
+    post_command(target, COMMAND_NOTIFY_NAME, 0);
+}
+
+/// 調査ダイアログの「仮想キーの調査」の 1 行（yamy の `wmVkeyNotify`）。`&VK( … )` の形で出す。
+/// 名前の無い仮想キーは番号で書く。
+pub fn vkey_line(vk: u32, extended: bool, up: bool) -> String {
+    let name = VKEYS
+        .iter()
+        .find(|(_, code)| u32::from(*code) == vk)
+        .map(|(name, _)| name.to_string())
+        .unwrap_or_else(|| format!("0x{vk:02x}"));
+    format!(
+        "{}0x{vk:02x}  &VK( {}{}{name} )",
+        if extended { " E-" } else { "   " },
+        if extended { "E-" } else { "  " },
+        if up { "U-" } else { "D-" },
+    )
 }
 
 /// フック DLL が返した窓の名前（yamy の mayu.cpp の `Type_name`）。
@@ -243,6 +275,17 @@ fn command_line(target: &str, message: u32, wparam: u64, lparam: u64, hwnd: u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vkey_line_is_written_like_yamy() {
+        assert_eq!(vkey_line(0x41, false, false), "   0x41  &VK(   D-A )");
+        assert_eq!(vkey_line(0x41, false, true), "   0x41  &VK(   U-A )");
+        assert_eq!(vkey_line(0x25, true, false), " E-0x25  &VK( E-D-LEFT )");
+        // 同じ番号の名前が複数あれば、表の最初のもの
+        assert_eq!(vkey_line(0x15, false, false), "   0x15  &VK(   D-KANA )");
+        // 名前の無い番号は番号で書く
+        assert_eq!(vkey_line(0x07, false, true), "   0x07  &VK(   U-0x07 )");
+    }
 
     #[test]
     fn command_target_follows_yamy_order() {

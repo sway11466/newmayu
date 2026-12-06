@@ -675,9 +675,8 @@ pub enum Action {
     HelpVariable(StrArg),
     /// `&ShellExecute(操作, ファイル, パラメータ, フォルダ, 窓の出し方)`: プログラムやファイルを開く。押したときだけ。
     ShellExecute(ShellExecute<StrArg>),
-    /// `&MayuDialog(Log, 窓の出し方)`: ログダイアログを出す・隠す。押したときだけ。
-    /// yamy の `Investigate`（調査ダイアログ）は newmayu に無いので読み込みエラー。
-    MayuDialog(ShowCommand),
+    /// `&MayuDialog(Investigate|Log, 窓の出し方)`: 調査・ログのダイアログを出す・隠す。押したときだけ。
+    MayuDialog(DialogKind, ShowCommand),
     /// `&LogClear`: ログを消す（ログダイアログの「ログのクリア」と同じ）。押したときだけ。
     LogClear,
     /// `&InvestigateCommand`: 窓に届く `WM_COMMAND` / `WM_SYSCOMMAND` をログに出すかを切り替える。押したときだけ。
@@ -726,6 +725,13 @@ pub struct ShellExecute<S = String> {
     pub parameters: S,
     pub directory: S,
     pub show: ShowCommand,
+}
+
+/// `&MayuDialog` の 1 番目の引数（yamy の `MayuDialogType`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogKind {
+    Investigate,
+    Log,
 }
 
 /// `&ShellExecute` / `&MayuDialog` の窓の出し方（yamy の `ShowCommandType`。Win32 の `SW_*`）。

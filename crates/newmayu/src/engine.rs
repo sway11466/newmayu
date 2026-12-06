@@ -20,9 +20,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::model::{
-    Action, BasicMod, Config, Edge, EdgeSpec, EventKind, ForegroundMatch, Func, HelpText, Key,
-    KeymapId, LockMod, LockSpec, LockState, ModMode, ModSpec, ModState, ShellExecute, ShowCommand,
-    StrArg, Toggle,
+    Action, BasicMod, Config, DialogKind, Edge, EdgeSpec, EventKind, ForegroundMatch, Func,
+    HelpText, Key, KeymapId, LockMod, LockSpec, LockState, ModMode, ModSpec, ModState,
+    ShellExecute, ShowCommand, StrArg, Toggle,
 };
 
 /// フックから届く 1 イベント。
@@ -83,8 +83,10 @@ pub enum Output {
         hwnd: u64,
         text: String,
     },
-    /// `&MayuDialog(Log, 出し方)`: ログダイアログを出す・隠す。
-    MayuDialog(ShowCommand),
+    /// `&MayuDialog(Investigate|Log, 出し方)`: 調査・ログのダイアログを出す・隠す。
+    MayuDialog(DialogKind, ShowCommand),
+    /// スキャンコードの調査中に入力されたキーの 1 行。ログに出す。
+    Log(String),
     /// `&LogClear`: ログを消す。
     LogClear,
     /// `&InvestigateCommand`: `WM_COMMAND` をログに出すかを切り替える。
@@ -205,6 +207,8 @@ pub struct Engine {
     /// この入力の処理で kill-line の関数が呼ばれなければ `kill_line` を捨てる
     /// （yamy の `m_doForceReset`）。
     kill_line_reset: bool,
+    /// スキャンコードの調査中（yamy の `m_isLogMode`）。キーを OS へ出さず、ログに出す。
+    log_mode: bool,
 }
 
 impl Engine {
@@ -230,6 +234,7 @@ impl Engine {
             one_shot_repeat_count: 0,
             kill_line: String::new(),
             kill_line_reset: false,
+            log_mode: false,
             pressed: HashSet::new(),
             held: HashMap::new(),
             locks: LockState::empty(),
@@ -241,6 +246,11 @@ impl Engine {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// スキャンコードの調査を始める・やめる（yamy の `enableLogMode`）。
+    pub fn set_log_mode(&mut self, on: bool) {
+        self.log_mode = on;
     }
 
     /// 鍵の状態（IME・NumLock 等と `L0-`〜`L9-`）。設定を読み直しても続くよう、作り直す前に取り出す
@@ -351,6 +361,9 @@ impl Engine {
         }
         // def key に無いキーは捨て、押しているキーにも数えない（yamy の undefined key）
         if !self.config.keys.contains(&input.key) {
+            if self.log_mode {
+                os.output(Output::Log(crate::describe::scan_codes_text(input.key)));
+            }
             self.release_all_if_idle(os);
             self.update_last_pressed(None);
             return;
@@ -399,7 +412,16 @@ impl Engine {
             }
         });
         let delay = self.config.one_shot_repeatable_delay;
-        if mode == Some(ModMode::True) {
+        if self.log_mode {
+            // スキャンコードの調査中: 何も出さず、ログに出すだけ
+            os.output(Output::Log(crate::describe::input_text(
+                key,
+                &self.config.key_name(key),
+                event_mods,
+                edge,
+                locks,
+            )));
+        } else if mode == Some(ModMode::True) {
             // 真のモディファイヤ（yamy の AM_true）: 押されたことだけ覚え、OS へは何も出さない
         } else if let Some(mode @ (ModMode::OneShot | ModMode::OneShotRepeatable)) = mode {
             // `!!` `!!!` の修飾キー（yamy の AM_oneShot / AM_oneShotRepeatable）: 押しでは何も
@@ -902,9 +924,9 @@ impl Engine {
                     os.output(Output::ShellExecute(s));
                 }
             }
-            Action::MayuDialog(show) => {
+            Action::MayuDialog(kind, show) => {
                 if edge == Edge::Down {
-                    os.output(Output::MayuDialog(*show));
+                    os.output(Output::MayuDialog(*kind, *show));
                 }
             }
             Action::LogClear => {
@@ -2759,12 +2781,12 @@ mod tests {
             ModSpec::none(),
             EdgeSpec::Both,
             LockSpec::any(),
-            vec![Action::MayuDialog(show), Action::LogClear],
+            vec![Action::MayuDialog(DialogKind::Log, show), Action::LogClear],
         );
         let mut e = engine(config, vec![global]);
         assert_eq!(
             feed(&mut e, Input::down(A)),
-            vec![Output::MayuDialog(show), Output::LogClear]
+            vec![Output::MayuDialog(DialogKind::Log, show), Output::LogClear]
         );
         assert_eq!(feed(&mut e, Input::up(A)), vec![]);
     }
@@ -3459,6 +3481,52 @@ mod tests {
         let mut e = engine(config, vec![global]);
         e.set_lock(LockMod::ScrollLock, true);
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn log_mode_writes_the_key_and_outputs_nothing_else() {
+        let (mut config, mut global) = base();
+        config.key_names = vec![(A, "A".into()), (L_CONTROL, "LControl".into())];
+        // key A = B
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::assign_default(),
+            vec![Action::key(B)],
+        );
+        let mut e = engine(config, vec![global]);
+        e.set_log_mode(true);
+        let log = |s: &str| vec![Output::Log(s.to_string())];
+        assert_eq!(feed(&mut e, Input::down(A)), log("   0x1e   D-A"));
+        // 続けて押したのでリピート
+        assert_eq!(feed(&mut e, Input::down(A)), log("   0x1e   D-R-A"));
+        assert_eq!(feed(&mut e, Input::up(A)), log("   0x1e   U-R-A"));
+        // 修飾キー自身の修飾は付かず、押している間のキーに付く
+        assert_eq!(
+            feed(&mut e, Input::down(L_CONTROL)),
+            log("   0x1d   D-LControl")
+        );
+        assert_eq!(feed(&mut e, Input::down(A)), log("   0x1e   D-C-A"));
+        assert_eq!(feed(&mut e, Input::up(A)), log("   0x1e   U-C-A"));
+        assert_eq!(
+            feed(&mut e, Input::up(L_CONTROL)),
+            log("   0x1d   U-LControl")
+        );
+        // やめれば元どおり
+        e.set_log_mode(false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn log_mode_writes_only_the_scan_code_of_an_undefined_key() {
+        let (config, global) = base();
+        let mut e = engine(config, vec![global]);
+        e.set_log_mode(true);
+        assert_eq!(
+            feed(&mut e, Input::down(Key::plain(0x7f))),
+            vec![Output::Log("   0x7f ".to_string())]
+        );
     }
 
     #[test]

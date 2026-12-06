@@ -4,5 +4,8 @@
 2 ICON "mayufile.ico"
 3 ICON "mayudisabled.ico"
 
+// 調査ダイアログの「ウィンドウの調査」で窓までドラッグする的（yamy の target.cur）。
+4 CURSOR "target.cur"
+
 // 部品をいまの Windows の見た目で出す宣言（1 = exe のマニフェスト, 24 = RT_MANIFEST）。
 1 24 "newmayu.manifest"

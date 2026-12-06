@@ -28,6 +28,7 @@
 //! - 「設定」: 設定ダイアログ。OK なら設定を読み直す
 //! - 「キーの割り当て」: キーの割り当ての窓を出す
 //! - 「一時停止」: キーをエンジンに渡さず次のフックへ流す（キーの割り当ての画面が記録している間を除く）。もう一度で再開
+//! - 「調査」: 調査ダイアログとログダイアログを出す
 //! - 「ログ」: ログダイアログを出す
 //! - 「終了」: メッセージループを抜け、フックを外し、エンジンが押したままにしている
 //!   キーを離し、フック DLL とアイコンを外して終わる
@@ -50,13 +51,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use newmayu::config::parser;
+use newmayu::describe;
 use newmayu::engine::{Engine, Input, Os, Output};
 use newmayu::help::Help;
 use newmayu::investigate;
+use newmayu::investigate_dialog;
 use newmayu::keyboard;
 use newmayu::keyedit;
 use newmayu::log_dialog;
-use newmayu::model::{Config, Key, LockMod};
+use newmayu::model::{Config, DialogKind, Key, LockMod};
 use newmayu::notify::{HookDll, Mailslot, SyncShare};
 use newmayu::platform;
 use newmayu::setting::{self, Ini, Lookup};
@@ -77,6 +80,8 @@ const SYNC_WAIT: Duration = Duration::from_secs(5);
 /// エンジンスレッドに届くもの。
 enum Event {
     Key(Input),
+    /// スキャンコードの調査中に、一時停止中か設定を読めていないときのキー。スキャンコードだけログに出す。
+    LogScan(Input),
     /// フック DLL からの通知。
     Notify(Notify),
     /// 設定の再読込。エンジンを作り直す。
@@ -113,8 +118,20 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             return LRESULT(1);
         }
     }
-    if code == HC_ACTION as i32 && !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed)
-    {
+    let active = !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed);
+    if code == HC_ACTION as i32 && !active && investigate_dialog::log_mode() {
+        // スキャンコードの調査中は、一時停止中でも設定を読めていなくても、キーを流さずログに出す（yamy と同じ）
+        // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
+        let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let test_mark = TEST_MARK.get().copied().flatten();
+        if let Some(input) = platform::input_from_hook(k, test_mark)
+            && let Some(tx) = TX.get()
+            && tx.send(Event::LogScan(input)).is_ok()
+        {
+            return LRESULT(1);
+        }
+    }
+    if code == HC_ACTION as i32 && active {
         // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let test_mark = TEST_MARK.get().copied().flatten();
@@ -310,7 +327,8 @@ impl Pressed {
                 | Output::ShellExecute(_)
                 | Output::SetImeString { .. }
                 | Output::SetForegroundWindow(_)
-                | Output::MayuDialog(_)
+                | Output::MayuDialog(..)
+                | Output::Log(_)
                 | Output::LogClear
                 | Output::InvestigateCommand
                 | Output::LoadSetting(_)
@@ -426,9 +444,16 @@ impl Os for Exec<'_> {
                 self.flush();
                 self.window_ops.set_ime_string(hwnd, &text);
             }
-            Output::MayuDialog(show) => {
+            Output::MayuDialog(kind, show) => {
                 self.flush();
-                log_dialog::post_show(show);
+                match kind {
+                    DialogKind::Investigate => investigate_dialog::post_show(show),
+                    DialogKind::Log => log_dialog::post_show(show),
+                }
+            }
+            Output::Log(line) => {
+                self.flush();
+                log!("{line}");
             }
             Output::LogClear => {
                 self.flush();
@@ -514,10 +539,12 @@ fn engine_thread(config: Config, rx: Receiver<Event>, sync_share: SyncShare, hel
                     rx: &rx,
                     pending: &mut pending,
                 };
+                engine.set_log_mode(investigate_dialog::log_mode());
                 engine.feed(input, &mut exec);
                 exec.flush();
                 log_detail!("{input:?} -> {:?}", exec.all);
             }
+            Event::LogScan(input) => log!("{}", describe::scan_codes_text(input.key)),
             Event::Notify(n) => {
                 let h = n.header;
                 match h.kind {
@@ -647,6 +674,9 @@ fn main() -> ExitCode {
     if let Err(e) = Ini::beside_exe().and_then(log_dialog::create) {
         return fatal(&e);
     }
+    if let Err(e) = investigate_dialog::create() {
+        return fatal(&e);
+    }
     // キーの割り当ての画面が読み直す、最初に読んだ `.mayu`、それが設定に書いてあるパスか、
     // シンボル。読めなければ空
     let mut source = (PathBuf::new(), false, Vec::new());
@@ -754,6 +784,7 @@ fn main() -> ExitCode {
                 }
                 Err(e) => log!("{e}"),
             },
+            Command::Investigate => investigate_dialog::show(),
             Command::Log => log_dialog::show(),
             Command::Keyboard => keyboard::show(),
             Command::Pause(p) => {
@@ -779,10 +810,12 @@ fn main() -> ExitCode {
     let mut msg = MSG::default();
     // SAFETY: msg は有効な MSG。
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-        // ログダイアログのキー操作（Tab など）はダイアログに任せる（yamy と同じ）
-        if let Some(h) = log_dialog::hwnd()
+        // 調査・ログのダイアログのキー操作（Tab など）はダイアログに任せる（yamy と同じ）
+        if [investigate_dialog::hwnd(), log_dialog::hwnd()]
+            .into_iter()
+            .flatten()
             // SAFETY: h はこのスレッドで作ったダイアログ。msg は GetMessageW が埋めた MSG。
-            && unsafe { IsDialogMessageW(h, &msg) }.as_bool()
+            .any(|h| unsafe { IsDialogMessageW(h, &msg) }.as_bool())
         {
             continue;
         }
@@ -802,6 +835,7 @@ fn main() -> ExitCode {
         log!("エンジンスレッドが {QUIT_WAIT:?} 以内に終わらなかった");
     }
     drop(hook_dll);
+    investigate_dialog::destroy();
     log_dialog::destroy();
     drop(tray);
     ExitCode::SUCCESS

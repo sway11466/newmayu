@@ -42,6 +42,8 @@ pub enum Command {
     Setting,
     /// 一時停止の切り替え。`true` なら停止、`false` なら再開。
     Pause(bool),
+    /// 調査ダイアログを出す。
+    Investigate,
     /// ログダイアログを出す。
     Log,
     /// キーボードの絵の窓を出す。
@@ -72,6 +74,7 @@ const ID_EXIT: usize = 3;
 const ID_SETTING: usize = 4;
 const ID_LOG: usize = 5;
 const ID_KEYBOARD: usize = 6;
+const ID_INVESTIGATE: usize = 7;
 /// 「選択」の項目。`.mayuN` は `ID_SELECT_BEGIN + N`（yamy の `ID_MENUITEM_reloadBegin`）。
 const ID_SELECT_BEGIN: usize = 1000;
 
@@ -243,6 +246,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, pause_flags, ID_PAUSE, w!("一時停止")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
+                && AppendMenuW(menu, MF_STRING, ID_INVESTIGATE, w!("調査(&I)...")).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_LOG, w!("ログ(&L)...")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_EXIT, w!("終了")).is_ok()
@@ -276,6 +280,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
         ID_RELOAD => Some(Command::Reload),
         ID_SETTING => Some(Command::Setting),
         ID_PAUSE => Some(Command::Pause(!paused)),
+        ID_INVESTIGATE => Some(Command::Investigate),
         ID_LOG => Some(Command::Log),
         ID_KEYBOARD => Some(Command::Keyboard),
         ID_EXIT => Some(Command::Exit),
