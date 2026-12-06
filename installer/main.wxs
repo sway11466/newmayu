@@ -57,6 +57,7 @@
       <Component><File Source="installer\files\workaround.mayu" /></Component>
       <Component><File Source="installer\files\workaround.reg" /></Component>
       <Component><File Source="installer\files\readme.txt" /></Component>
+      <Component><File Source="installer\files\help.html" /></Component>
       <Component><File Source="LICENSE" /></Component>
       <!-- 設定の一覧は利用者が書き換える。残っていれば上書きせず、アンインストールでも消さない -->
       <Component NeverOverwrite="yes" Permanent="yes">

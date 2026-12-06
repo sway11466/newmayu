@@ -23,6 +23,7 @@ yamy と同じセット。
 | `yamy.ini` | そのまま |
 | `workaround.reg` | そのまま |
 | `readme.txt` | newmayu の readme と `LICENSE` |
+| `doc\README-ja.html` ほか（説明書） | `help.html`（newmayu の説明書） |
 
 ## インストーラー
 

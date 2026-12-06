@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>newmayu の説明書</title>
+<style>
+body { font-family: "Yu Gothic UI", "Meiryo", sans-serif; line-height: 1.7; max-width: 52em; margin: 2em auto; padding: 0 1em; color: #222; }
+h1 { border-bottom: 2px solid #888; padding-bottom: .2em; }
+h2 { border-bottom: 1px solid #bbb; margin-top: 2.5em; padding-bottom: .2em; }
+h3 { margin-top: 2em; }
+code, pre { font-family: Consolas, "MS Gothic", monospace; background: #f3f3f3; }
+code { padding: 0 .2em; }
+pre { padding: .8em 1em; overflow-x: auto; }
+table { border-collapse: collapse; margin: 1em 0; }
+th, td { border: 1px solid #bbb; padding: .3em .6em; vertical-align: top; text-align: left; }
+th { background: #eee; }
+nav ul { list-style: none; padding-left: 1em; }
+.note { color: #555; }
+</style>
+</head>
+<body>
+
+<h1>newmayu の説明書</h1>
+
+<p class="note">下書きです。画面が固まってから書き直します。</p>
+
+<nav>
+<ul>
+<li><a href="#gui">1. キーの割り当ての画面の使い方</a>
+  <ul>
+  <li><a href="#gui-open">1.1 開き方と画面の見方</a></li>
+  <li><a href="#gui-swap">1.2 キー入替</a></li>
+  <li><a href="#gui-shortcut">1.3 ショートカット</a></li>
+  <li><a href="#gui-app">1.4 アプリごとの割り当て</a></li>
+  </ul></li>
+<li><a href="#mayu">2. .mayu の書式</a>
+  <ul>
+  <li><a href="#mayu-basic">2.1 基本</a></li>
+  <li><a href="#mayu-def">2.2 キーボードの定義</a></li>
+  <li><a href="#mayu-keymap">2.3 キーマップ</a></li>
+  <li><a href="#mayu-key">2.4 キーの割り付け</a></li>
+  <li><a href="#mayu-func">2.5 &amp;関数の一覧</a></li>
+  </ul></li>
+</ul>
+</nav>
+
+<h2 id="gui">1. キーの割り当ての画面の使い方</h2>
+
+<p>キーの割り当ての画面は、<code>.mayu</code> を手で書かずに、キーの入れ替えとショートカットを足したり直したりする画面です。
+画面でした変更は <code>.mayu</code> に書き込まれ、すぐに効きます。</p>
+
+<h3 id="gui-open">1.1 開き方と画面の見方</h3>
+
+<ul>
+<li>タスクトレイの newmayu のアイコンのメニューから「キーの割り当て」を選びます。</li>
+<li>画面の上で、どのキーマップを見るかを選びます。「Global」は全部のアプリに効く割り当て、それ以外はアプリごとの割り当てです。</li>
+<li>ページは 2 つあります。
+  <ul>
+  <li>「キー入替」: キーボードの絵。キー 1 つを別のキー 1 つにする割り当てを扱います。</li>
+  <li>「ショートカット」: 表。修飾キーつきのキーや 2 ストロークのキー（<code>C-x k</code> など）の割り当てを扱います。</li>
+  </ul></li>
+<li>絵の「矢印などの区画」「テンキー」で、絵に出す範囲を切り替えます。</li>
+</ul>
+
+<h3 id="gui-swap">1.2 キー入替</h3>
+
+<ol>
+<li>絵の中の、入れ替えたいキーをクリックします。</li>
+<li>入替先のキーを、絵でクリックするか、実際に押します。すぐに書き込まれます。</li>
+</ol>
+
+<ul>
+<li>入替先に同じキーを選ぶと、入替が消えます。</li>
+<li>やめるときは Esc を長押しします。</li>
+<li>キーの上にマウスを置くと、説明の欄に物理キー・スキャンコード・割り当て・方式が出ます。</li>
+</ul>
+
+<p>入れ替える方式は 3 つから選べます。</p>
+
+<table>
+<tr><th>方式</th><th>中身</th></tr>
+<tr><td>def subst で入れ替える</td><td><code>.mayu</code> に <code>def subst</code> を書きます。キーマップを引く前に置き換わるので、ショートカットは入れ替えた後のキーで書きます。</td></tr>
+<tr><td>キーマップの中で入れ替える</td><td><code>.mayu</code> に <code>key *A = *B</code> を書きます。アプリごとに変えられます。</td></tr>
+<tr><td>レジストリで入れ替える（再起動で反映）</td><td>Windows のレジストリ（Scancode Map）に書きます。Windows が入れ替えるので newmayu が動いていなくても効きます。書くときに管理者の権限の確認が出ます。Windows を再起動すると効きます。「Global」を選んでいるときだけ使えます。</td></tr>
+</table>
+
+<h3 id="gui-shortcut">1.3 ショートカット</h3>
+
+<p>表の列は「キー」「割り当て」「説明」「場所」です。「場所」は、その行が書かれているファイルと行です。</p>
+
+<ul>
+<li>「追加」: 新しい割り当てを足します。</li>
+<li>「編集」: 選んだ行を直します。</li>
+<li>「削除」: 選んだ行を消します。</li>
+<li>「キー入替の行も出す」: キー入替の行も表に出します。</li>
+</ul>
+
+<p>追加・編集の画面では、「キー」（押すキー）と「割り当て」（出すキー）を入れます。入れ方は 2 つです。</p>
+
+<ul>
+<li>記録: 欄で Enter を押すか「記録」を押し、実際にキーを押します。Enter の長押しで確定、Esc の長押しで取り消しです。記録している間、押したキーはほかの窓に届きません。</li>
+<li>一覧: 「一覧」を押し、キーと、一緒に押す修飾キーを選びます。</li>
+</ul>
+
+<p>キーを続けて押すと 2 ストロークのキーになります（Ctrl+X、K の順に押すと <code>C-x k</code>）。</p>
+
+<p>キーの並び以外の割り当て（<code>&amp;関数</code> を使うものなど）は、画面では直せません。<code>.mayu</code> を直接編集してください。</p>
+
+<h3 id="gui-app">1.4 アプリごとの割り当て</h3>
+
+<ul>
+<li>「アプリを追加」を押し、起動中のアプリから選びます。アプリは exe の名前で見分けます。</li>
+<li>選ぶと <code>アプリの名前.mayu</code> ができ、<code>.mayu</code> にそれを読む <code>include</code> の行が足されます。</li>
+<li>アプリのキーマップには、Global などの親から引き継いだ行が「（引き継ぎ）」と出ます。引き継いだ行を編集すると、そのアプリだけの上書きの行が足されます。引き継いだ行は消せません。</li>
+</ul>
+
+<h2 id="mayu">2. .mayu の書式</h2>
+
+<h3 id="mayu-basic">2.1 基本</h3>
+
+<ul>
+<li>上から下へ読まれます。同じ定義は、下に書いたものが勝ちます。</li>
+<li><code>#</code> から行末まではコメントです。</li>
+<li>大文字と小文字は区別しません。</li>
+<li>行末に <code>\</code> を書くと、次の行に続きます。</li>
+</ul>
+
+<table>
+<tr><th>文</th><th>意味</th></tr>
+<tr><td><code>include "ファイル"</code></td><td>その場に別のファイルを読み込みます。</td></tr>
+<tr><td><code>define シンボル</code></td><td>シンボルを定義します。シンボルは設定の画面でも定義できます。</td></tr>
+<tr><td><code>if ( シンボル )</code> … <code>else</code> … <code>endif</code></td><td>シンボルがあるかどうかで、読む範囲を切り替えます。<code>!シンボル</code> で「無いとき」。<code>elseif</code> も書けます。</td></tr>
+</table>
+
+<pre>include "109.mayu"        # 日本語キーボードの定義を読む
+
+if ( USE104 )
+  include "104on109.mayu"
+endif</pre>
+
+<h3 id="mayu-def">2.2 キーボードの定義</h3>
+
+<p>ふつうは同梱の <code>109.mayu</code> / <code>104.mayu</code> を <code>include</code> すれば足ります。</p>
+
+<table>
+<tr><th>文</th><th>意味</th></tr>
+<tr><td><code>def key 名前… = スキャンコード…</code></td><td>キーに名前を付けます。<code>E0-</code> / <code>E1-</code> を前に付けられます。ここに無いキーは、押しても何も出ません。</td></tr>
+<tr><td><code>def mod 種類 = キー名…</code></td><td>修飾キーを決めます。種類は <code>shift</code> / <code>alt</code> / <code>control</code> / <code>windows</code>。</td></tr>
+<tr><td><code>def sync = スキャンコード</code></td><td><code>&amp;Sync</code> が Windows に送るキーを決めます。</td></tr>
+<tr><td><code>def alias 別名 = キー名</code></td><td>キーに別名を付けます。</td></tr>
+<tr><td><code>def subst キー = キー</code></td><td>キーマップを引く前に、入力されたキーを置き換えます。</td></tr>
+<tr><td><code>def option KL- = enable</code></td><td>窓を移ったときに、カナロックの状態を正しく取ります。</td></tr>
+<tr><td><code>def option delay-of !!! = N</code></td><td><code>!!!</code> のキーで、リピートが始まるまでに無視する回数。</td></tr>
+</table>
+
+<pre>def key A = 0x1e
+def key Home = E0-0x47
+def mod shift = LShift RShift
+def subst *CapsLock = *LControl</pre>
+
+<h3 id="mayu-keymap">2.3 キーマップ</h3>
+
+<p>キーマップは、割り当てをまとめる入れ物です。<code>keymap</code> / <code>window</code> を書くと、その後の <code>key</code> / <code>mod</code> / <code>event</code> はそのキーマップに入ります。</p>
+
+<table>
+<tr><th>文</th><th>意味</th></tr>
+<tr><td><code>keymap 名前 [: 親] [= 動作]</code></td><td>キーマップを作ります。親を書くと、割り当ての無いキーは親で引き直します。<code>=</code> の後は、割り当ての無いキーの動作です。</td></tr>
+<tr><td><code>keymap2 名前 [: 親] [= 動作]</code></td><td><code>keymap</code> と同じです。2 ストロークの 2 つ目のキー用に使います。</td></tr>
+<tr><td><code>window 名前 /正規表現/ [: 親] [= 動作]</code></td><td>窓のクラス名が正規表現に合う窓で使うキーマップです。<code>( /クラス/ &amp;&amp; /タイトル/ )</code> で両方、<code>||</code> でどちらか。</td></tr>
+<tr><td><code>keymap Global</code></td><td>はじめからあるキーマップ。全部の窓に効きます。</td></tr>
+</table>
+
+<p>窓のクラス名とタイトルは、トレイメニューの「調査」で調べられます。</p>
+
+<pre>keymap Global
+  key C-h = BackSpace
+
+window Notepad /notepad\.exe:/ : Global
+  key C-f = Right</pre>
+
+<h3 id="mayu-key">2.4 キーの割り付け</h3>
+
+<table>
+<tr><th>文</th><th>意味</th></tr>
+<tr><td><code>key 修飾キー… = 動作…</code></td><td>左のキーを押したら、右の動作をします。左にはキーを並べて書けます。</td></tr>
+<tr><td><code>mod 修飾 += キー名</code></td><td>そのキーマップの中で、キーを修飾キーにします。<code>=</code> で置き換え、<code>-=</code> で外します。修飾は <code>shift</code> / <code>alt</code> / <code>control</code> / <code>windows</code> / <code>mod0</code>〜<code>mod9</code>。</td></tr>
+<tr><td><code>mod 修飾 += !キー名</code></td><td><code>!</code> は、単独で押して離したときは元のキーとして出る修飾キー。<code>!!</code> は One Shot（ほかのキーと一緒に押さなかったときだけ元のキーが出る）。<code>!!!</code> は、長押しでリピートもする One Shot。</td></tr>
+<tr><td><code>keyseq $名前 = 動作…</code></td><td>動作の並びに名前を付けます。<code>key</code> の右で <code>$名前</code> と書いて使います。</td></tr>
+<tr><td><code>event 種類 = 動作…</code></td><td>種類は <code>prefixed</code> / <code>before-key-down</code> / <code>after-key-up</code>。そのときに動作をします。</td></tr>
+</table>
+
+<h4>左側（押すキー）の修飾</h4>
+
+<p>何も付けなければ「押している」、<code>~</code> を付けると「離している」、<code>*</code> を付けると「どちらでもよい」です。キー名の直前に <code>*</code> を書くと、書かなかった修飾が全部「どちらでもよい」になります。</p>
+
+<table>
+<tr><th>修飾</th><th>意味</th></tr>
+<tr><td><code>C-</code> <code>S-</code> <code>A-</code>（<code>M-</code>） <code>W-</code></td><td>Control / Shift / Alt / Windows</td></tr>
+<tr><td><code>M0-</code>〜<code>M9-</code></td><td>newmayu の中だけの修飾キー（<code>mod mod0 = キー</code> で割り当てる）</td></tr>
+<tr><td><code>L0-</code>〜<code>L9-</code></td><td>newmayu の中だけのロック（<code>&amp;Toggle(Lock0)</code> で切り替える）</td></tr>
+<tr><td><code>NL-</code> <code>CL-</code> <code>SL-</code> <code>KL-</code></td><td>NumLock / CapsLock / ScrollLock / カナロック がオン</td></tr>
+<tr><td><code>IL-</code></td><td>IME がオン</td></tr>
+<tr><td><code>IC-</code></td><td>IME で変換中</td></tr>
+<tr><td><code>MAX-</code> <code>MIN-</code></td><td>窓が最大化 / 最小化されている</td></tr>
+<tr><td><code>MMAX-</code> <code>MMIN-</code></td><td>MDI の子窓が最大化 / 最小化されている</td></tr>
+<tr><td><code>D-</code> <code>U-</code></td><td>押したとき / 離したとき</td></tr>
+<tr><td><code>R-</code></td><td>キーリピート</td></tr>
+</table>
+
+<h4>右側（動作）</h4>
+
+<table>
+<tr><th>書き方</th><th>意味</th></tr>
+<tr><td><code>キー名</code>（<code>C-A</code> など）</td><td>そのキーを押して離します。<code>D-</code> は押すだけ、<code>U-</code> は離すだけ。</td></tr>
+<tr><td><code>*</code> 付きの修飾（<code>C-*S-B</code>）</td><td><code>*</code> の修飾は、入力されたときの状態をそのまま使います。</td></tr>
+<tr><td><code>$名前</code></td><td><code>keyseq</code> で付けた名前の動作。</td></tr>
+<tr><td><code>( 動作… )</code></td><td>中を 1 つの動作として扱います。</td></tr>
+<tr><td><code>&amp;関数(引数…)</code></td><td>2.5 の関数。</td></tr>
+<tr><td><code>"文字列"</code> の中の <code>$Clipboard</code> / <code>$WindowClassName</code> / <code>$WindowTitleName</code></td><td>クリップボード / 窓のクラス名 / 窓のタイトルに置き換わります。</td></tr>
+</table>
+
+<pre>keymap Global
+  mod mod0 = !!無変換               # 無変換を M0- にする（単独なら無変換）
+  key M0-h = Left
+  key M0-j = Down
+  key C-x = &amp;Prefix(EmacsC-X)      # 2 ストロークの入口
+
+keymap2 EmacsC-X
+  key k = &amp;WindowClose
+
+keyseq $Hello = h e l l o
+key C-S-h = $Hello</pre>
+
+<h3 id="mayu-func">2.5 &amp;関数の一覧</h3>
+
+<h4>キーマップ・制御</h4>
+
+<table>
+<tr><th>関数</th><th>意味</th></tr>
+<tr><td><code>&amp;Default</code></td><td>入力されたキーをそのまま Windows へ出します。</td></tr>
+<tr><td><code>&amp;KeymapParent</code></td><td>親のキーマップで引き直します。</td></tr>
+<tr><td><code>&amp;KeymapWindow</code></td><td>いまの窓に合う最初の window キーマップで引き直します。</td></tr>
+<tr><td><code>&amp;KeymapPrevPrefix(N)</code></td><td><code>&amp;Prefix</code> で来る前（N 段前）のキーマップで引き直します。</td></tr>
+<tr><td><code>&amp;OtherWindowClass</code></td><td>いまの窓に合う次の window キーマップで引き直します。</td></tr>
+<tr><td><code>&amp;Keymap(名前)</code></td><td>そのキーマップで引き直します。</td></tr>
+<tr><td><code>&amp;Prefix(名前 [, ignore_modifiers])</code></td><td>次のキーを、そのキーマップで解釈します（2 ストローク）。</td></tr>
+<tr><td><code>&amp;CancelPrefix</code></td><td>2 ストロークの途中をやめます。</td></tr>
+<tr><td><code>&amp;Sync</code></td><td>出したキーが窓で処理されるまで待ちます。</td></tr>
+<tr><td><code>&amp;Toggle(LockN [, on|off])</code></td><td>ロック L0〜L9 を切り替えます。</td></tr>
+<tr><td><code>&amp;EditNextModifier(修飾)</code></td><td>次に押すキーに、その修飾が押されていることにします。</td></tr>
+<tr><td><code>&amp;Variable(mag, inc)</code></td><td>内部の変数を mag 倍して inc を足します。</td></tr>
+<tr><td><code>&amp;Repeat(動作 [, 最大])</code></td><td>内部の変数の回数だけ動作を繰り返します。最大は 10。</td></tr>
+<tr><td><code>&amp;Undefined</code></td><td>割り当てが無いことにして、ベルを鳴らします。</td></tr>
+<tr><td><code>&amp;Ignore</code></td><td>何もしません。</td></tr>
+<tr><td><code>&amp;Wait(ミリ秒)</code></td><td>待ちます（最長 5 秒）。</td></tr>
+<tr><td><code>&amp;VK(仮想キー)</code></td><td>仮想キーを入力します。マウスのボタンも出せます。</td></tr>
+</table>
+
+<h4>窓</h4>
+
+<p>「対象」は省くといちばん上の窓、<code>MDI</code> と書くと MDI の子窓です。</p>
+
+<table>
+<tr><th>関数</th><th>意味</th></tr>
+<tr><td><code>&amp;WindowRaise</code> / <code>&amp;WindowLower</code></td><td>窓をいちばん前 / いちばん後ろへ。</td></tr>
+<tr><td><code>&amp;WindowMinimize</code> / <code>&amp;WindowMaximize</code> / <code>&amp;WindowHMaximize</code> / <code>&amp;WindowVMaximize</code></td><td>最小化 / 最大化 / 横だけ最大化 / 縦だけ最大化。もう一度で戻します。</td></tr>
+<tr><td><code>&amp;WindowMove(dx, dy)</code></td><td>窓を動かします。</td></tr>
+<tr><td><code>&amp;WindowMoveTo(向き, dx, dy)</code></td><td>向き（C N E W S NE NW SE SW）を基準にして置きます。</td></tr>
+<tr><td><code>&amp;WindowClingToLeft</code> / <code>Right</code> / <code>Top</code> / <code>Bottom</code></td><td>画面の端に寄せます。</td></tr>
+<tr><td><code>&amp;WindowMoveVisibly</code></td><td>画面からはみ出た分を戻します。</td></tr>
+<tr><td><code>&amp;WindowMonitor(番号)</code> / <code>&amp;WindowMonitorTo(primary|current, 番号)</code></td><td>別のモニタへ移します。</td></tr>
+<tr><td><code>&amp;WindowResizeTo(幅, 高さ)</code></td><td>大きさを変えます。0 はそのまま、負の数は画面との差。</td></tr>
+<tr><td><code>&amp;WindowClose</code></td><td>閉じます。</td></tr>
+<tr><td><code>&amp;WindowToggleTopMost</code></td><td>「常に手前」を切り替えます。</td></tr>
+<tr><td><code>&amp;WindowSetAlpha(0〜100)</code></td><td>窓を透かします。-1 で全部戻します。</td></tr>
+<tr><td><code>&amp;WindowRedraw</code></td><td>描き直します。</td></tr>
+<tr><td><code>&amp;WindowIdentify</code></td><td>窓のクラス名・タイトル・位置をログに出します。</td></tr>
+<tr><td><code>&amp;SetForegroundWindow(/クラス/)</code></td><td>合う窓を前に出します。</td></tr>
+<tr><td><code>&amp;PostMessage(宛先, message, wParam, lParam)</code></td><td>窓にメッセージを送ります。</td></tr>
+</table>
+
+<h4>マウス・クリップボード・IME</h4>
+
+<table>
+<tr><th>関数</th><th>意味</th></tr>
+<tr><td><code>&amp;MouseMove(dx, dy)</code></td><td>マウスのカーソルを動かします。</td></tr>
+<tr><td><code>&amp;MouseWheel(量)</code></td><td>ホイールを回します（120 で 1 つ分）。</td></tr>
+<tr><td><code>&amp;ClipboardCopy(文字列)</code></td><td>文字列をクリップボードに入れます。</td></tr>
+<tr><td><code>&amp;ClipboardUpcaseWord</code> / <code>&amp;ClipboardDowncaseWord</code></td><td>クリップボードの文字列を大文字 / 小文字にします。</td></tr>
+<tr><td><code>&amp;SetImeStatus([on|off|toggle])</code></td><td>IME をオン / オフにします。</td></tr>
+<tr><td><code>&amp;SetImeString(文字列)</code></td><td>IME を通して文字列を入力します。</td></tr>
+<tr><td><code>&amp;EmacsEditKillLineFunc</code> / <code>&amp;EmacsEditKillLinePred(動作1, 動作2)</code></td><td>Emacs の kill-line を作るための一組。</td></tr>
+<tr><td><code>&amp;Recenter</code></td><td>カーソルのある行を縦の中央にします。</td></tr>
+</table>
+
+<h4>newmayu の画面・外のプログラム</h4>
+
+<table>
+<tr><th>関数</th><th>意味</th></tr>
+<tr><td><code>&amp;HelpMessage([タイトル, 本文])</code></td><td>画面の下の中央に案内を出します。引数なしで消します。</td></tr>
+<tr><td><code>&amp;HelpVariable(タイトル)</code></td><td>内部の変数の値を案内に出します。</td></tr>
+<tr><td><code>&amp;DescribeBindings</code></td><td>いまのキーマップの割り当てをログに出します。</td></tr>
+<tr><td><code>&amp;InvestigateCommand</code></td><td>窓に届くコマンドをログに出すかどうかを切り替えます。</td></tr>
+<tr><td><code>&amp;LoadSetting([設定名])</code></td><td>設定を読み直します。</td></tr>
+<tr><td><code>&amp;MayuDialog(Investigate|Log, 出し方)</code></td><td>調査 / ログの画面を出したり隠したりします。</td></tr>
+<tr><td><code>&amp;LogClear</code></td><td>ログを消します。</td></tr>
+<tr><td><code>&amp;ShellExecute(操作, ファイル, 引数, フォルダ, 出し方)</code></td><td>プログラムやファイルを開きます。</td></tr>
+</table>
+
+</body>
+</html>

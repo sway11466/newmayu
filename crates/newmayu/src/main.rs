@@ -32,6 +32,7 @@
 //! - 「ログ」: ログダイアログを出す
 //! - 「チェック」: 押されているキーとオンのロックをログに出す
 //! - 「バージョン」: バージョン情報のダイアログを出す
+//! - 「ヘルプ」: exe と同じフォルダの説明書（`help.html`）を開く
 //! - 「終了」: メッセージループを抜け、フックを外し、エンジンが押したままにしている
 //!   キーを離し、フック DLL とアイコンを外して終わる
 
@@ -794,6 +795,7 @@ fn main() -> ExitCode {
             Command::Log => log_dialog::show(),
             Command::Check => investigate::check_keystate(),
             Command::Version => version_dialog::show(),
+            Command::Help => ui::open_help(),
             Command::Keyboard => keyboard::show(),
             Command::Pause(p) => {
                 PAUSED.store(p, Ordering::Relaxed);

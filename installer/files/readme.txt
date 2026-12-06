@@ -11,6 +11,7 @@ mayu / yamy の設定ファイル（.mayu）をそのまま使えます。
   yamy.ini          設定の一覧（どの .mayu をどのシンボルで読むか）
   *.mayu            yamy に同梱されていた設定ファイル
   workaround.reg    yamy に同梱されていた、NLS キーを別のキーに置き換えるレジストリ
+  help.html         説明書（トレイのメニューの「ヘルプ」で開く）
   LICENSE           ライセンス
 
 

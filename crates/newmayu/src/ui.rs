@@ -16,13 +16,13 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_MESSAGE,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, HICON,
     IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
     SetForegroundWindow, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
     TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
     WNDCLASSW, WS_OVERLAPPED,
@@ -50,6 +50,8 @@ pub enum Command {
     Check,
     /// バージョン情報のダイアログを出す。
     Version,
+    /// 説明書を開く。
+    Help,
     /// キーボードの絵の窓を出す。
     Keyboard,
     Exit,
@@ -62,6 +64,26 @@ const WM_RELOAD: u32 = WM_APP + 2;
 
 /// トレイの窓（無ければ 0）。[`post_reload`] が使う。
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// 説明書のファイル名。exe と同じフォルダに置く。
+pub const HELP_FILE: &str = "help.html";
+
+/// トレイの「ヘルプ」: 説明書を、関連付けられたソフトで開く（yamy と同じ。無ければ何も起きない）。
+pub fn open_help() {
+    let Ok(dir) = setting::exe_dir() else { return };
+    let file = HSTRING::from(dir.join(HELP_FILE).as_os_str());
+    // SAFETY: 文字列は呼んでいる間生きている。
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &file,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
 
 /// 設定の再読込を、トレイの「設定の再読込」と同じくトレイのスレッドでさせる。どのスレッドからでも呼べる。
 pub fn post_reload() {
@@ -81,6 +103,7 @@ const ID_KEYBOARD: usize = 6;
 const ID_INVESTIGATE: usize = 7;
 const ID_CHECK: usize = 8;
 const ID_VERSION: usize = 9;
+const ID_HELP: usize = 10;
 /// 「選択」の項目。`.mayuN` は `ID_SELECT_BEGIN + N`（yamy の `ID_MENUITEM_reloadBegin`）。
 const ID_SELECT_BEGIN: usize = 1000;
 
@@ -256,6 +279,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
                 && AppendMenuW(menu, MF_STRING, ID_LOG, w!("ログ(&L)...")).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_CHECK, w!("チェック(&C)...")).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_VERSION, w!("バージョン(&V)...")).is_ok()
+                && AppendMenuW(menu, MF_STRING, ID_HELP, w!("ヘルプ(&H)...")).is_ok()
                 && AppendMenuW(menu, MF_SEPARATOR, 0, None).is_ok()
                 && AppendMenuW(menu, MF_STRING, ID_EXIT, w!("終了")).is_ok()
         };
@@ -292,6 +316,7 @@ fn popup(hwnd: HWND, paused: bool) -> Option<Command> {
         ID_LOG => Some(Command::Log),
         ID_CHECK => Some(Command::Check),
         ID_VERSION => Some(Command::Version),
+        ID_HELP => Some(Command::Help),
         ID_KEYBOARD => Some(Command::Keyboard),
         ID_EXIT => Some(Command::Exit),
         id if id >= ID_SELECT_BEGIN => Some(Command::Select(id - ID_SELECT_BEGIN)),
