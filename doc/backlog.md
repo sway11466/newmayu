@@ -126,6 +126,11 @@
   - 一時停止中は、割り付けが効かず普通のマウスに戻る。
   - スキャンコードの調査中にクリックすると、ログに `E1-0x01` の行が出て、クリックも効く。
   - `def option mouse-event` を消して再読込すると、割り付けが効かなくなる。
+- タッチパッドの `T-` `TS-`（`def option sts4mayu = enable` が要る。高精度タッチパッド）：
+  - `key T-J = Down` で、タッチパッドに指を置いている間だけ J が ↓ になる。指を離すと J に戻る。
+  - `key TS-J = Down` で、指を置いて J を押し、J を押したまま指を離しても ↓ のまま。J を離すと、次からは J に戻る。
+  - 2 本の指を置いて 1 本だけ離しても、`T-` は効いたまま。
+  - `def option sts4mayu` を消して再読込すると、`T-` が効かなくなる。
 - `&MouseHook`（`def option mouse-event = true` が要る）：
   - `key D-*F8 = &MouseHook(Wheel, -5)` と `key U-*F8 = &MouseHook(None, 0)` で、F8 を押している間、マウスを縦に動かすとスクロールし、カーソルは動かない。離すと普通のマウスに戻る。
   - `key D-*F9 = &MouseHook(WindowMove, 1)` と `key U-*F9 = &MouseHook(None, 0)` で、F9 を押している間、マウスを動かすとアクティブな窓が付いて動く。数を `2` にするとカーソルの下の窓が動く。

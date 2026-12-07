@@ -54,6 +54,8 @@ fn lock_bit(m: LockMod) -> u32 {
         LockMod::Minimized => bit::MINIMIZED,
         LockMod::MdiMaximized => bit::MDI_MAXIMIZED,
         LockMod::MdiMinimized => bit::MDI_MINIMIZED,
+        LockMod::Touchpad => bit::TOUCHPAD,
+        LockMod::TouchpadSticky => bit::TOUCHPAD_STICKY,
         m if m.index() < LockMod::Lock0.index() => bit::IME_LOCK + m.index() as u32,
         m => bit::LOCK0 + (m.index() - LockMod::Lock0.index()) as u32,
     }

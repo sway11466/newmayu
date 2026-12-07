@@ -71,6 +71,7 @@ use newmayu::notify::{HookDll, Mailslot, SyncShare};
 use newmayu::platform;
 use newmayu::setting::{self, Ini, Lookup};
 use newmayu::setting_dialog;
+use newmayu::touchpad;
 use newmayu::ui::{self, Command, Tray};
 use newmayu::version_dialog;
 use newmayu::window::{self, WindowOps};
@@ -92,6 +93,8 @@ enum Event {
     LogScan(Input),
     /// フック DLL からの通知。
     Notify(Notify),
+    /// タッチパッドに指が触れた（true）・全部離れた（false）。
+    Touch(bool),
     /// 設定の再読込。エンジンを作り直す。
     Reload(Box<Config>),
     /// 終了。押下中のキーを離してから `Sender` に知らせる。
@@ -200,6 +203,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     }
     // SAFETY: 引数はそのまま次のフックへ渡す。
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// タッチパッドに指が触れた・全部離れた（`T-` `TS-`）。エンジンスレッドへ渡す。
+fn touch_changed(touching: bool) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Event::Touch(touching));
+    }
 }
 
 /// コマンドライン引数。
@@ -319,6 +329,7 @@ fn reload(tx: &Sender<Event>, symbols: &[String], test_mayu: Option<&Path>) {
             log!("再読込: {}", path.display());
             keyboard::set_config(&c, &path, in_setting, &all);
             mouse::configure(c.mouse_event, c.drag_threshold);
+            touchpad::configure(c.touchpad, touch_changed);
             let _ = tx.send(Event::Reload(Box::new(c)));
             LOADED.store(true, Ordering::Relaxed);
         }
@@ -599,6 +610,10 @@ fn engine_thread(config: Config, rx: Receiver<Event>, sync_share: SyncShare, hel
                 log_detail!("{input:?} -> {:?}", exec.all);
             }
             Event::LogScan(input) => log!("{}", describe::scan_codes_text(input.key)),
+            Event::Touch(touching) => {
+                log_detail!("タッチパッド: {touching}");
+                engine.set_touch(touching);
+            }
             Event::Notify(n) => {
                 let h = n.header;
                 match h.kind {
@@ -750,6 +765,7 @@ fn main() -> ExitCode {
                     .sum::<usize>()
             );
             mouse::configure(config.mouse_event, config.drag_threshold);
+            touchpad::configure(config.touchpad, touch_changed);
             LOADED.store(true, Ordering::Relaxed);
             source = (path, in_setting, all);
             config

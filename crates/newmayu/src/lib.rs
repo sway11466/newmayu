@@ -49,6 +49,7 @@ pub mod scanmap;
 pub mod setting;
 pub mod setting_dialog;
 pub mod srcedit;
+pub mod touchpad;
 pub mod ui;
 pub mod version_dialog;
 pub mod vk2tchar;

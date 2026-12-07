@@ -151,6 +151,7 @@ endif</pre>
 <tr><td><code>def subst キー = キー</code></td><td>キーマップを引く前に、入力されたキーを置き換えます。</td></tr>
 <tr><td><code>def option KL- = enable</code></td><td>窓を移ったときに、カナロックの状態を正しく取ります。</td></tr>
 <tr><td><code>def option mouse-event = true</code></td><td>マウスのボタンとホイールを、キーと同じように割り付けられるようにします。キー名は <code>LButton</code> / <code>RButton</code> / <code>MButton</code> / <code>XButton1</code> / <code>XButton2</code> / <code>WheelForward</code> / <code>WheelBackward</code> / <code>TiltRight</code> / <code>TiltLeft</code> / <code>Drag</code>。</td></tr>
+<tr><td><code>def option sts4mayu = enable</code></td><td>タッチパッドの修飾 <code>T-</code> <code>TS-</code> を使えるようにします（<code>cts4mayu</code> と書いても同じ）。高精度タッチパッドで効きます。</td></tr>
 <tr><td><code>def option drag-threshold = N</code></td><td>ボタンを押したまま N ピクセルより遠くへ動かすと、<code>Drag</code> のキーを押したことになります。0 か書かなければ起きません。</td></tr>
 <tr><td><code>def option delay-of !!! = N</code></td><td><code>!!!</code> のキーで、リピートが始まるまでに無視する回数。</td></tr>
 </table>
@@ -205,6 +206,7 @@ window Notepad /notepad\.exe:/ : Global
 <tr><td><code>IC-</code></td><td>IME で変換中</td></tr>
 <tr><td><code>MAX-</code> <code>MIN-</code></td><td>窓が最大化 / 最小化されている</td></tr>
 <tr><td><code>MMAX-</code> <code>MMIN-</code></td><td>MDI の子窓が最大化 / 最小化されている</td></tr>
+<tr><td><code>T-</code> <code>TS-</code></td><td>タッチパッドに指が触れている（<code>TS-</code> は、指を離しても、キーを全部離すまで続く）</td></tr>
 <tr><td><code>D-</code> <code>U-</code></td><td>押したとき / 離したとき</td></tr>
 <tr><td><code>R-</code></td><td>キーリピート</td></tr>
 </table>

@@ -312,6 +312,10 @@ struct Loader {
     mouse_event: bool,
     /// `def option drag-threshold = N`。
     drag_threshold: i32,
+    /// `def option sts4mayu = 値`。
+    sts4mayu: bool,
+    /// `def option cts4mayu = 値`。
+    cts4mayu: bool,
     keymaps: Vec<KeymapBuild>,
     /// `include` のファイルを探すフォルダ。上から順（[`home_directories`]）。
     homes: Vec<PathBuf>,
@@ -463,9 +467,6 @@ fn basic_mod_by_prefix(sym: &str) -> Option<BasicMod> {
     })
 }
 
-/// 読めるが未対応の修飾接頭辞（割当修飾）。
-const UNSUPPORTED_MOD_PREFIXES: &[&str] = &["T-", "TS-"];
-
 fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
     match s {
         "IL-" => Some(LockMod::ImeLock),
@@ -488,6 +489,8 @@ fn lock_mod_by_prefix(s: &str) -> Option<LockMod> {
         "MIN-" => Some(LockMod::Minimized),
         "MMAX-" => Some(LockMod::MdiMaximized),
         "MMIN-" => Some(LockMod::MdiMinimized),
+        "T-" => Some(LockMod::Touchpad),
+        "TS-" => Some(LockMod::TouchpadSticky),
         "R-" => Some(LockMod::Repeat),
         _ => None,
     }
@@ -828,6 +831,8 @@ impl Loader {
             correct_kana_lock_handling: false,
             mouse_event: false,
             drag_threshold: 0,
+            sts4mayu: false,
+            cts4mayu: false,
             keymaps: vec![global],
             homes: Vec::new(),
             keymap_names,
@@ -1094,7 +1099,7 @@ impl Loader {
     }
 
     /// `def option 名前 … = 値`（yamy の `load_DEFINE_OPTION`）。
-    /// 読めるのは `KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold`。
+    /// 読めるのは `KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold`・`sts4mayu`・`cts4mayu`。
     fn load_def_option(&mut self, cur: &mut Cur) -> Result<()> {
         let name = match cur.next() {
             Some(Token::Name(n)) => n.clone(),
@@ -1119,6 +1124,25 @@ impl Loader {
                 Some(_) => true,
                 None => return self.err("`def option mouse-event =` の後は値"),
             };
+            return self.expect_end(cur);
+        }
+        // yamy はタッチパッドのドライバーごとに 2 つあるが、newmayu はどちらも同じ意味
+        let ts4mayu = ["sts4mayu", "cts4mayu"]
+            .iter()
+            .position(|n| name.eq_ignore_ascii_case(n));
+        if let Some(which) = ts4mayu {
+            self.expect_sym(cur, "=")?;
+            // `KL-` と同じく、`false` だけがオフ
+            let on = match cur.next() {
+                Some(Token::Name(v) | Token::Str(v)) => !v.eq_ignore_ascii_case("false"),
+                Some(_) => true,
+                None => return self.err(format!("`def option {name} =` の後は値")),
+            };
+            if which == 0 {
+                self.sts4mayu = on;
+            } else {
+                self.cts4mayu = on;
+            }
             return self.expect_end(cur);
         }
         if name.eq_ignore_ascii_case("drag-threshold") {
@@ -2407,8 +2431,6 @@ impl Loader {
             } else if *s == "~" {
                 cur.next();
                 flag = Flag::Release;
-            } else if UNSUPPORTED_MOD_PREFIXES.contains(s) {
-                return self.err(format!("修飾 `{s}` は未対応"));
             } else {
                 break;
             }
@@ -2597,6 +2619,7 @@ impl Loader {
         config.correct_kana_lock_handling = self.correct_kana_lock_handling;
         config.mouse_event = self.mouse_event;
         config.drag_threshold = self.drag_threshold;
+        config.touchpad = self.sts4mayu || self.cts4mayu;
         for (i, keys) in self.def_mods.iter().enumerate() {
             config.def_mod(BasicMod::ALL[i], keys.iter().copied());
         }
@@ -5424,11 +5447,6 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn touchpad_prefix_is_not_supported() {
-        assert!(load_err("key T-A = B").message.contains("未対応"));
-    }
-
-    #[test]
     fn mmax_and_mmin_prefixes_require_the_mdi_show_state() {
         let c = load_ok("key MMAX-~MMIN-A = B");
         assert_eq!(
@@ -5994,19 +6012,33 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
-    fn touchpad_sticky_prefix_is_not_supported() {
-        // key TS-A = B
-        assert!(load_err("key TS-A = B").message.contains("未対応"));
+    fn touchpad_prefixes_are_read() {
+        // key T-A = B / key TS-A = H / key ~T-Space = H
+        let c = load_ok("key T-A = B\nkey TS-A = H\nkey ~T-Space = H");
+        let locks: Vec<LockSpec> = global(&c).assignments.iter().map(|a| a.locks).collect();
+        let d = LockSpec::assign_default();
+        assert_eq!(locks.len(), 3);
+        for want in [
+            d.with(LockMod::Touchpad),
+            d.with(LockMod::TouchpadSticky),
+            d.without(LockMod::Touchpad),
+        ] {
+            assert!(locks.contains(&want));
+        }
+        // 書かなければ問わない
+        assert!(d.is_dontcare(LockMod::Touchpad) && d.is_dontcare(LockMod::TouchpadSticky));
     }
 
     #[test]
-    fn def_option_sts4mayu_is_not_supported() {
-        // def option sts4mayu = enable
-        assert!(
-            load_err("def option sts4mayu = enable")
-                .message
-                .contains("未対応")
-        );
+    fn def_option_sts4mayu_and_cts4mayu_turn_the_touchpad_on() {
+        assert!(!load_ok("key A = B").touchpad);
+        assert!(load_ok("def option sts4mayu = enable").touchpad);
+        assert!(load_ok("def option cts4mayu = enable").touchpad);
+        // `false` だけがオフ
+        assert!(!load_ok("def option sts4mayu = false").touchpad);
+        // どちらかがオンならオン
+        assert!(load_ok("def option sts4mayu = false\ndef option cts4mayu = true").touchpad);
+        assert!(load_err("def option sts4mayu =").message.contains("値"));
     }
 
     #[test]

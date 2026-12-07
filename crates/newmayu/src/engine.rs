@@ -285,6 +285,16 @@ impl Engine {
         self.set_lock(LockMod::ImeComp, composing);
     }
 
+    /// タッチパッドに指が触れた・全部離れた（`T-` `TS-`）。
+    /// 触れると両方がオンになり、離れると `T-` だけがオフになる。`TS-` は、キーが全部離れたときに
+    /// `T-` がオフならオフになる。
+    pub fn set_touch(&mut self, touching: bool) {
+        self.set_lock(LockMod::Touchpad, touching);
+        if touching {
+            self.set_lock(LockMod::TouchpadSticky, true);
+        }
+    }
+
     /// 窓の表示状態を入れる（`MAX-` `MIN-`。yamy の `setShow`）。
     pub fn set_show(&mut self, maximized: bool, minimized: bool) {
         self.set_lock(LockMod::Maximized, maximized);
@@ -494,6 +504,9 @@ impl Engine {
             self.last_generated = None;
         }
         self.one_shot = None;
+        if !self.locks.contains(LockMod::Touchpad) {
+            self.locks.set(LockMod::TouchpadSticky, false);
+        }
     }
 
     /// `&Prefix` の前後処理をして 1 キーを出す。
@@ -3530,6 +3543,66 @@ mod tests {
         // やめれば元どおり
         e.set_log_mode(false);
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn touchpad_modifier_is_on_while_a_finger_touches() {
+        let (config, mut global) = base();
+        let d = LockSpec::assign_default();
+        // key T-A = B / key ~T-A = H
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            d.with(LockMod::Touchpad),
+            vec![Action::key(B)],
+        );
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            d.without(LockMod::Touchpad),
+            vec![Action::key(H)],
+        );
+        let mut e = engine(config, vec![global]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+        feed(&mut e, Input::up(A));
+        e.set_touch(true);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        feed(&mut e, Input::up(A));
+        e.set_touch(false);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+    }
+
+    #[test]
+    fn touchpad_sticky_lasts_until_all_keys_are_released() {
+        let (config, global) = base();
+        let mut e = engine(config, vec![global]);
+        let sticky = |e: &Engine| e.locks().contains(LockMod::TouchpadSticky);
+        e.set_touch(true);
+        assert!(sticky(&e));
+        feed(&mut e, Input::down(A));
+        // 指を離しても、キーを押している間は続く
+        e.set_touch(false);
+        assert!(!e.locks().contains(LockMod::Touchpad));
+        assert!(sticky(&e));
+        feed(&mut e, Input::down(B));
+        feed(&mut e, Input::up(A));
+        assert!(sticky(&e));
+        // キーが全部離れたら終わる
+        feed(&mut e, Input::up(B));
+        assert!(!sticky(&e));
+    }
+
+    #[test]
+    fn touchpad_sticky_stays_while_the_finger_touches() {
+        let (config, global) = base();
+        let mut e = engine(config, vec![global]);
+        e.set_touch(true);
+        feed(&mut e, Input::down(A));
+        feed(&mut e, Input::up(A));
+        // 触れたままなら、キーが全部離れても続く
+        assert!(e.locks().contains(LockMod::TouchpadSticky));
     }
 
     #[test]

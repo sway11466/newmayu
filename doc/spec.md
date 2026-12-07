@@ -26,7 +26,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `def subst キー = キー…` | キーマップで変換する前に入力キーを置き換える。右側は先頭のキーだけが効く | ○ | |
 | `def option KL- = enable` | フォーカス移動時に IME を on/off して、カナロックの状態を正しく取る | ○ | |
 | `def option delay-of !!! = N` | `!!!` のキーリピートが始まるまで無視するリピート回数 | ○ | |
-| `def option sts4mayu = enable` / `cts4mayu` | タッチパッドの `T-` `TS-` 修飾を有効にする（別 DLL が要る） | × | |
+| `def option sts4mayu = enable` / `cts4mayu` | タッチパッドの `T-` `TS-` 修飾を有効にする（別 DLL が要る） | ○ | 高精度タッチパッド（Windows 標準のドライバーで動くタッチパッド）だけに対応する（yamy との違い：Synaptics / Cirque のドライバーを使う方式には対応しない）。別 DLL は要らず、2 つのオプションは同じ意味 |
 | `def option mouse-event = true` | yamy 固有。マウス操作を E1- の擬似スキャンコード（Drag E1-0x00、LButton E1-0x01、RButton 0x02、MButton 0x03、WheelForward 0x04、WheelBackward 0x05、XButton1 0x06、XButton2 0x07、TiltRight 0x08、TiltLeft 0x09）のキーとして割り付けられるようにする | ○ | |
 | `def option drag-threshold = N` | yamy 固有。Drag 擬似イベントが起きるまでの移動量（ピクセル）。0 か未指定なら Drag は起きない | ○ | |
 | `keymap 名前 [: 親] [= 動作…]` | キーマップを宣言し、以降の `key` / `event` / `mod` をそこに入れる。`=` は割付の無いキーの既定動作（既定は `&KeymapParent`、親が無ければ `&Default`）。同じ名前を何度宣言してもよいが、親を矛盾させてはいけない | ○ | 矛盾した親はエラーにしていない（yamy も黙って最初の親を使う） |
@@ -54,7 +54,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `IC-` / `I-` | IME で変換中。変換の開始・終了の窓メッセージ（`WM_IME_STARTCOMPOSITION` / `WM_IME_ENDCOMPOSITION`）で取るので、TSF だけで IME を使うアプリでは取れない | ○ | TSF だけのアプリでも取る（yamy と異なる） |
 | `MAX-` `MIN-` | 窓が最大化 / 最小化されている | ○ | |
 | `MMAX-` `MMIN-` | MDI 子窓が最大化 / 最小化されている | ○ | |
-| `T-` `TS-` | タッチパッドに指が触れている（TS- は全キーを離すまで続く） | × | |
+| `T-` `TS-` | タッチパッドに指が触れている（TS- は全キーを離すまで続く） | ○ | 高精度タッチパッドだけに対応する（yamy との違い：Synaptics / Cirque のドライバーを使う方式には対応しない）。yamy は指が触れた知らせを受け取る処理が外されていて `T-` `TS-` がオンにならないが、newmayu はオンになる |
 | `D-` `U-` | 押したとき / 離したとき。既定は `*D-*U-`（両方） | ○ | |
 | `R-` | キーリピートで来た押しと、リピートしていたキーの離し。既定は `*R-` | ○ | |
 

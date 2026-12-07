@@ -314,13 +314,17 @@ pub enum LockMod {
     MdiMaximized,
     /// `MMIN-`: MDI 子窓が最小化されている。
     MdiMinimized,
+    /// `T-`: タッチパッドに指が触れている。
+    Touchpad,
+    /// `TS-`: `T-` と同じだが、指を離しても、キーが全部離れるまで続く。
+    TouchpadSticky,
     /// `R-`: キーリピートで来た押し（と、リピートしていたキーの離し）。
     /// 割付で書かなければ、いつも問わない。
     Repeat,
 }
 
 impl LockMod {
-    pub const ALL: [LockMod; 21] = [
+    pub const ALL: [LockMod; 23] = [
         LockMod::ImeLock,
         LockMod::ImeComp,
         LockMod::NumLock,
@@ -341,6 +345,8 @@ impl LockMod {
         LockMod::Minimized,
         LockMod::MdiMaximized,
         LockMod::MdiMinimized,
+        LockMod::Touchpad,
+        LockMod::TouchpadSticky,
         LockMod::Repeat,
     ];
 
@@ -1229,6 +1235,8 @@ pub struct Config {
     pub mouse_event: bool,
     /// `def option drag-threshold = N`。ボタンを押した位置からこのピクセル数より遠くへ動いたら Drag を押す。0 なら押さない。
     pub drag_threshold: i32,
+    /// `def option sts4mayu = 値` か `def option cts4mayu = 値`。`T-` `TS-` を有効にする。
+    pub touchpad: bool,
     /// `def key` の最初の名前（yamy の `Key::getName`）。`&DescribeBindings` で使う。
     pub key_names: Vec<(Key, String)>,
     /// `def key` と `def alias` の名前の全部（小文字）。画面で打ったキー名を引くのに使う。
@@ -1247,6 +1255,7 @@ impl Config {
             correct_kana_lock_handling: false,
             mouse_event: false,
             drag_threshold: 0,
+            touchpad: false,
             key_names: Vec::new(),
             names: Vec::new(),
         }
