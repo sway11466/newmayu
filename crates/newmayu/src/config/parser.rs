@@ -6030,6 +6030,17 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
+    fn each_touchpad_prefix_sets_only_its_own_condition() {
+        // key T-A = B / key TS-H = B / key ~T-Space = B
+        let c = load_ok("key T-A = B\nkey TS-H = B\nkey ~T-Space = B");
+        let g = global(&c);
+        let d = LockSpec::assign_default();
+        assert_eq!(only(g, A).locks, d.with(LockMod::Touchpad));
+        assert_eq!(only(g, H).locks, d.with(LockMod::TouchpadSticky));
+        assert_eq!(only(g, SPACE).locks, d.without(LockMod::Touchpad));
+    }
+
+    #[test]
     fn def_option_sts4mayu_and_cts4mayu_turn_the_touchpad_on() {
         assert!(!load_ok("key A = B").touchpad);
         assert!(load_ok("def option sts4mayu = enable").touchpad);

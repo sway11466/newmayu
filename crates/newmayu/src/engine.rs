@@ -1891,6 +1891,28 @@ mod tests {
         assert_eq!(feed(&mut e, Input::up(F)), vec![Output::Release(F)]);
     }
 
+    #[test]
+    fn prefix_survives_a_title_change_of_the_same_window() {
+        let (config, mut global) = base();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        let sub = KeymapId(1);
+        // keymap Global: key X = &Prefix(Sub)
+        global.assign(X, none, both, any, vec![Action::Prefix(sub, true)]);
+        // keymap Sub : Global: key F = Right
+        let mut s = Keymap::new("Sub", Some(GLOBAL));
+        s.assign(F, none, both, any, vec![Action::key(RIGHT)]);
+        let mut e = engine(config, vec![global, s]);
+        e.set_focus(1, "a.exe:Edit", "t");
+        feed(&mut e, Input::down(X));
+        feed(&mut e, Input::up(X));
+
+        // 同じ窓の題だけが変わる
+        e.set_focus(1, "a.exe:Edit", "u");
+
+        // 次の 1 キーは Sub で解決される
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(RIGHT)]);
+    }
+
     /// マニュアルの `&KeymapPrevPrefix` の例。Y は F、出力の C・D は H・RIGHT で代える。
     ///
     /// ```text
@@ -3457,6 +3479,24 @@ mod tests {
     }
 
     #[test]
+    fn keymap_parent_without_a_parent_passes_the_key_through() {
+        let (config, mut global) = base();
+        // keymap Global（親は無い）: key A = &KeymapParent
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::KeymapParent],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // 親が無ければ &Default と同じで、A がそのまま出る
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(A)]);
+    }
+
+    #[test]
     fn undefined_is_output_on_press() {
         let (config, mut global) = base();
         // key A = &Undefined
@@ -3868,6 +3908,62 @@ mod tests {
         let mut e = engine(config, vec![global]);
 
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+    }
+
+    #[test]
+    fn output_key_presses_its_modifier_and_restores_it() {
+        // key A = C-B
+        let (config, mut global) = base();
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key_with(B, ModSpec::none().with(BasicMod::Control))],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // Control を押してから B を押す
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(L_CONTROL), Output::Press(B)]
+        );
+        // B を離し、押した Control を戻す
+        assert_eq!(
+            feed(&mut e, Input::up(A)),
+            vec![Output::Release(B), Output::Release(L_CONTROL)]
+        );
+    }
+
+    #[test]
+    fn d_and_u_on_output_keys_press_and_release_separately() {
+        // key A = D-B H U-B
+        let (config, mut global) = base();
+        let edge_key = |key, edge| Action::Key {
+            key,
+            mods: ModSpec::none(),
+            edge,
+            locks: LockSpec::any(),
+        };
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![
+                edge_key(B, EdgeSpec::Down),
+                Action::key(H),
+                edge_key(B, EdgeSpec::Up),
+            ],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // D-B は押すだけ。U-B は A を離すまで出ない
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(B), Output::Press(H), Output::Release(H)]
+        );
         assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
     }
 }
