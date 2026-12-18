@@ -90,13 +90,6 @@ yamy と見比べる場所に触るものは、yamy と同等の機能が揃っ�
 - 対応：未定。
 - 該当：`crates/newmayu/src/log_dialog.rs`、`investigate_dialog.rs`、`version_dialog.rs`。
 
-### 版の表記と exe のパスを 1 か所にする
-
-- ゴール：版の書き方を変えるとき、直す場所が 1 つで済む。
-- 背景：`(DEBUG)` を付けるかどうかと `(UNICODE)` を付けた版の文字列を、ログの見出しとバージョン情報が別々に作っている。自分の exe のパスを返す `module_path` も両方に同じものがある。
-- 対応：自動で実装。
-- 該当：`crates/newmayu/src/log_dialog.rs` の `banner`、`module_path`、`version_dialog.rs` の `version`、`module_path`。
-
 ### `keyedit.rs` を役割ごとに分ける
 
 - ゴール：表・ファイルへの書き込み・レジストリ・キーの記録・ダイアログを、それぞれ別のファイルで読める。

@@ -67,8 +67,8 @@ fn text(version: &str, who: &str, at: &str, compiler: &str, module: &str) -> Str
     .join("\r\n")
 }
 
-/// 版（ログの見出しと同じ書き方）。
-fn version() -> String {
+/// 版。ログの見出し（[`crate::log_dialog::banner`]）もこれを使う。
+pub(crate) fn version() -> String {
     let debug = if cfg!(debug_assertions) {
         " (DEBUG)"
     } else {
@@ -77,8 +77,8 @@ fn version() -> String {
     format!("{}{debug} (UNICODE)", env!("CARGO_PKG_VERSION"))
 }
 
-/// 自分の exe のパス。
-fn module_path() -> String {
+/// 自分の exe のパス。ログの見出しもこれを使う。
+pub(crate) fn module_path() -> String {
     let mut buf = [0u16; 260 * 4];
     // SAFETY: 書き込み先は配列。自分のモジュール。
     let n = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;

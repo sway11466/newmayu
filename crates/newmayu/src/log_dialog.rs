@@ -17,7 +17,6 @@ use windows::Win32::Globalization::{
     DATE_LONGDATE, GetDateFormatEx, GetTimeFormatEx, TIME_FORMAT_FLAGS,
 };
 use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, HFONT, LOGFONTW};
-use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Controls::Dialogs::{
     CF_INITTOLOGFONTSTRUCT, CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW,
@@ -196,16 +195,11 @@ pub fn post_clear() {
 pub fn banner(cleared: bool) {
     let now = now_text();
     let started = STARTED.get_or_init(|| now.clone());
-    let debug = if cfg!(debug_assertions) {
-        " (DEBUG)"
-    } else {
-        ""
-    };
     crate::log!("{RULE}");
-    crate::log!("newmayu {}{debug} (UNICODE)", env!("CARGO_PKG_VERSION"));
+    crate::log!("newmayu {}", crate::version_dialog::version());
     crate::log!("  built by {}", env!("NEWMAYU_BUILT_BY"));
     crate::log!("started at {started}");
-    crate::log!("{}", module_path());
+    crate::log!("{}", crate::version_dialog::module_path());
     crate::log!("{RULE}");
     if cleared {
         crate::log!("log was cleared at {now}");
@@ -242,14 +236,6 @@ fn now_text() -> String {
     };
     let s = |b: &[u16], n: i32| String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]);
     format!("{} {}", s(&date, d), s(&time, tm))
-}
-
-/// 自分の exe のパス。
-fn module_path() -> String {
-    let mut buf = [0u16; 260 * 4];
-    // SAFETY: 書き込み先は配列。自分のモジュール。
-    let n = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
-    String::from_utf16_lossy(&buf[..n])
 }
 
 /// `LOGFONT` を `,` で並べた形から読む（yamy の `string2logfont`）。
