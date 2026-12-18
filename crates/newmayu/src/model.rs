@@ -254,12 +254,6 @@ pub enum Edge {
     Up,
 }
 
-impl Edge {
-    pub const fn is_down(self) -> bool {
-        matches!(self, Edge::Down)
-    }
-}
-
 /// キーシーケンス修飾（`D-` `U-`）。指定が無ければ押し・離しの両方に対応する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EdgeSpec {
