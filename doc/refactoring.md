@@ -73,14 +73,6 @@ yamy と見比べる場所に触るものは、yamy と同等の機能が揃っ�
 - 対応：自動で実装。
 - 該当：`crates/newmayu/src/main.rs` の `hook_proc`。
 
-### 読み込んだ設定の反映を 1 か所にする
-
-- ゴール：設定を読んだ後に知らせる先を 1 つ足すとき、起動時と再読込の両方に書かずに済む。
-- 背景：`keyboard::set_config`、`mouse::configure`、`touchpad::configure`、`LOADED` の書き換えが `main` と `reload` の両方にある。`load_config` の戻り値は設定・パス・設定に書いてあるパスか・シンボルの組で、呼ぶ側がばらして `keyboard::set_config` に渡し直している。片方だけに足すと、起動時と再読込で動きがずれる。
-- 注意：まとめるのは、設定を読み込めたときの反映だけ。`main` は読み込みに失敗したときも空の設定で `keyboard::set_config` を呼んでおり、これは `reload` に無い起動時だけの処理として残す。
-- 対応：自動で実装。
-- 該当：`crates/newmayu/src/main.rs` の `main`、`reload`、`load_config`。
-
 ### 隠したまま作るダイアログの窓の持ち方をまとめる
 
 - ゴール：起動時に作って隠しておくダイアログを 1 つ足すとき、窓の持ち方を書き写さずに済む。

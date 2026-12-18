@@ -322,16 +322,27 @@ fn load_config(
     }
 }
 
+/// 読み込めた設定を、キーボードの窓・マウス・タッチパッドに知らせ、フックがキーをエンジンへ
+/// 渡すようにする。起動時と再読込の両方から呼ぶ。`path` は最初に読んだ `.mayu`、`in_setting` は
+/// それが設定に書いてあるパスか、`symbols` は `define` 済みのシンボル。
+///
+/// フックを掛けるスレッド（メインスレッド）で呼ぶ。`LOADED` を見るのはフックだけで、フックは
+/// このスレッドのメッセージループで動くので、呼んだ側が戻ってエンジンに設定を渡すまでの間に
+/// キーがエンジンへ流れることは無い。
+fn apply_config(config: &Config, path: &Path, in_setting: bool, symbols: &[String]) {
+    keyboard::set_config(config, path, in_setting, symbols);
+    mouse::configure(config.mouse_event, config.drag_threshold);
+    touchpad::configure(config.touchpad, touch_changed);
+    LOADED.store(true, Ordering::Relaxed);
+}
+
 /// 設定を読み直し、通ればエンジンを作り直す。通らなければ今のまま。
 fn reload(tx: &Sender<Event>, symbols: &[String], test_mayu: Option<&Path>) {
     match load_config(symbols, test_mayu) {
         Ok((c, path, in_setting, all)) => {
             log!("再読込: {}", path.display());
-            keyboard::set_config(&c, &path, in_setting, &all);
-            mouse::configure(c.mouse_event, c.drag_threshold);
-            touchpad::configure(c.touchpad, touch_changed);
+            apply_config(&c, &path, in_setting, &all);
             let _ = tx.send(Event::Reload(Box::new(c)));
-            LOADED.store(true, Ordering::Relaxed);
         }
         Err(e) => {
             log!("再読込に失敗。今の設定のまま: {e}");
@@ -749,9 +760,6 @@ fn main() -> ExitCode {
     if let Err(e) = version_dialog::create() {
         return fatal(&e);
     }
-    // キーの割り当ての画面が読み直す、最初に読んだ `.mayu`、それが設定に書いてあるパスか、
-    // シンボル。読めなければ空
-    let mut source = (PathBuf::new(), false, Vec::new());
     let config = match load_config(&args.symbols, args.test_mayu.as_deref()) {
         Ok((config, path, in_setting, all)) => {
             log!(
@@ -764,10 +772,7 @@ fn main() -> ExitCode {
                     .map(|k| k.assignments.len())
                     .sum::<usize>()
             );
-            mouse::configure(config.mouse_event, config.drag_threshold);
-            touchpad::configure(config.touchpad, touch_changed);
-            LOADED.store(true, Ordering::Relaxed);
-            source = (path, in_setting, all);
+            apply_config(&config, &path, in_setting, &all);
             config
         }
         Err(e) => {
@@ -776,14 +781,16 @@ fn main() -> ExitCode {
             log!("{e}");
             log!("読み込みに失敗。キーは差し替えない");
             log_dialog::show();
-            match parser::load_str("", "", Path::new(".")) {
+            let config = match parser::load_str("", "", Path::new(".")) {
                 Ok(c) => c,
                 Err(e) => return fatal(&e.to_string()),
-            }
+            };
+            // 起動時だけ: 読めなくても、キーボードの窓には空の設定を知らせておく
+            // （最初に読んだ `.mayu` は空、シンボルも空）
+            keyboard::set_config(&config, Path::new(""), false, &[]);
+            config
         }
     };
-
-    keyboard::set_config(&config, &source.0, source.1, &source.2);
 
     let (tx, rx) = channel::<Event>();
     TX.set(tx.clone()).expect("TX は一度だけ設定する");
