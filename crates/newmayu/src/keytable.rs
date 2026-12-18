@@ -758,6 +758,25 @@ pub fn update(
     Ok(work.finish())
 }
 
+/// そのキーが、対象の自分の行（ショートカットの行と、キーマップに書いたキー入替の行）に割り当て済みか。
+fn key_taken(doc: Doc, scope: KeymapId, strokes: &[Stroke]) -> bool {
+    [Tab::Swap, Tab::Shortcut].into_iter().any(|t| {
+        rows(doc, scope, t).iter().any(|r| {
+            r.own
+                && (t == Tab::Shortcut || r.method == Method::Keymap)
+                && parse_strokes(doc.config, &r.lhs).is_ok_and(|s| s == strokes)
+        })
+    })
+}
+
+/// そのキーマップ名が使われているか。大文字と小文字は区別しない。
+fn keymap_name_taken(config: &Config, name: &str) -> bool {
+    config
+        .keymaps
+        .iter()
+        .any(|k| k.name.eq_ignore_ascii_case(name))
+}
+
 /// 行のキー（左辺）・右辺・コメントを替える。キーが同じなら [`update`] と同じ。
 ///
 /// キーを変えられるのは、ショートカットの自分の行だけ。最後の 1 打だけが違うならその行を書き換え、
@@ -782,14 +801,7 @@ pub fn rekey(
     if new.is_empty() {
         return msg("キーが空");
     }
-    let taken = [Tab::Swap, Tab::Shortcut].into_iter().any(|t| {
-        rows(doc, scope, t).iter().any(|r| {
-            r.own
-                && (t == Tab::Shortcut || r.method == Method::Keymap)
-                && parse_strokes(doc.config, &r.lhs).is_ok_and(|s| s == new)
-        })
-    });
-    if taken {
+    if key_taken(doc, scope, &new) {
         return msg(format!(
             "`{}` には既に割り当てがある。その行を編集する",
             lhs.trim()
@@ -843,22 +855,13 @@ pub fn add(
     method: Method,
     replace_first: bool,
 ) -> Result<Edits, EditError> {
-    let exists = |strokes: &[Stroke]| {
-        [Tab::Swap, Tab::Shortcut].into_iter().any(|t| {
-            rows(doc, scope, t).iter().any(|r| {
-                r.own
-                    && (t == Tab::Shortcut || r.method == Method::Keymap)
-                    && parse_strokes(doc.config, &r.lhs).is_ok_and(|s| s == strokes)
-            })
-        })
-    };
     let strokes = parse_strokes(doc.config, lhs).map_err(EditError::Message)?;
     let taken = match (tab, method) {
         (Tab::Swap, Method::Subst) => rows(doc, scope, Tab::Swap).iter().any(|r| {
             r.method == Method::Subst
                 && parse_strokes(doc.config, &r.lhs).is_ok_and(|s| s == strokes)
         }),
-        _ => exists(&strokes),
+        _ => key_taken(doc, scope, &strokes),
     };
     if taken {
         return msg(format!(
@@ -976,15 +979,9 @@ fn add_into(
             }
             // 2 ストローク用のキーマップを作り、入口を足す
             let base = format!("{}{}", doc.name(scope), stroke_text(config, first));
-            let taken = |n: &str| {
-                config
-                    .keymaps
-                    .iter()
-                    .any(|k| k.name.eq_ignore_ascii_case(n))
-            };
             let name = std::iter::once(base.clone())
                 .chain((2..).map(|i| format!("{base}_{i}")))
-                .find(|n| !taken(n))
+                .find(|n| !keymap_name_taken(config, n))
                 .unwrap_or(base);
             let file = doc.file_of(target);
             work.append(
@@ -1046,13 +1043,7 @@ pub fn ident(name: &str) -> String {
 pub fn add_app(doc: Doc, name: &str, exe: &str) -> Result<Edits, EditError> {
     let id = ident(name);
     let keymap = format!("Keymap{id}");
-    let taken = |n: &str| {
-        doc.config
-            .keymaps
-            .iter()
-            .any(|k| k.name.eq_ignore_ascii_case(n))
-    };
-    if taken(&id) || taken(&keymap) {
+    if keymap_name_taken(doc.config, &id) || keymap_name_taken(doc.config, &keymap) {
         return msg(format!("キーマップ `{id}` は既にある"));
     }
     let file_name = format!("{id}.mayu");
