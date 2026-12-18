@@ -4,7 +4,7 @@
 
 ## index
 
-次回採番: bug=3 / feature=24 / refactoring=1.
+次回採番: bug=3 / feature=25 / refactoring=1.
 
 項目（バグ bug / 機能追加 feature / リファクタリング refactoring）を追加するときは、該当カテゴリの採番を +1 して ID を継ぐ。完了した項目は本書から削除し、番号は再利用しない（過去の使用済み番号は `git log -p -- doc/backlog.md | grep -oE '(bug|feature|refactoring)-[0-9]+' | sort -u` で確認できる）。状態は「本書に載っていれば未完了／消えていれば完了」で表す（状態列は持たない）。ゴールは、その作業で何が達成されていれば終わりなのかを1文で書く。手段ではなく到達点を書く。
 
@@ -101,6 +101,14 @@
   - ファイルの最後に開き直しの行を足すと、そのファイルを `include` した後に続く `key` 行の属するキーマップが変わる。`include` の後ろに `keymap` を書かずに `key` を続けている `.mayu` で起きる。
 - 考慮外：この作業では、状態を持つもの（マーキングなどのモード）と `&関数` の編集、クラス名やタイトルを使う `window` 行の条件を画面で作ることは考えない。
 - 該当：`crates/newmayu/src/` の `keytable.rs`（表の中身と書き換え）、`scanmap.rs`（レジストリの入替の中身）、`srcedit.rs`（行の書き換え）、`recorder.rs`（キーの記録）、`keyedit.rs`（画面）、`keyboard.rs`（窓）、`config/parser.rs` の `Trace`（読んだ文の記録）。`cargo run --example keytable -- <file.mayu>` で表を文字で出せる。
+
+### feature-24
+
+**ショートカットの表の「場所」に、ファイル名・行番号・キーマップ名を出す**
+- ゴール：キーの割り当ての画面のショートカットの表で、「場所」の列を見れば、その行が書かれているファイル名・行番号・キーマップ名（または `def subst`）が全部分かる。
+- 背景：今の「場所」の列はキーマップ名か `def subst` だけを出す（`keytable.rs` の `Row::place`）。help（`installer/files/help.html` の「1.3 ショートカット」）は「その行が書かれているファイルと行」と書いていて、画面と食い違っている。設定を複数のファイルに分けていると、どのファイルを開けばよいかが画面から分からない。2026-12-18 にオーナーが、3 つとも出す仕様にすると決めた。
+- 対応：行が書かれている文（`Row::stmt` が指す `Trace` の要素）からファイル名と行番号を取り、キーマップ名と一緒に「場所」に出す。表示の書き方（1 列にまとめるか、列を分けるか）は未定。help の説明も 3 つを出す書き方に合わせる。
+- 該当：`crates/newmayu/src/keytable.rs` の `Row`、`keyedit.rs` の表、`installer/files/help.html`。
 
 ## リファクタリング
 
