@@ -122,35 +122,27 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let test_mark = TEST_MARK.get().copied().flatten();
-        // キーの割り当ての画面がキーを記録している間は、キーをそちらへ渡し、エンジンにも OS にも流さない
-        if let Some(input) = platform::input_from_hook(k, test_mark)
-            && keyedit::capture(input)
-        {
-            return LRESULT(1);
-        }
-    }
-    let active = !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed);
-    if code == HC_ACTION as i32 && !active && investigate_dialog::log_mode() {
-        // スキャンコードの調査中は、一時停止中でも設定を読めていなくても、キーを流さずログに出す（yamy と同じ）
-        // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
-        let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let test_mark = TEST_MARK.get().copied().flatten();
-        if let Some(input) = platform::input_from_hook(k, test_mark)
-            && let Some(tx) = TX.get()
-            && tx.send(Event::LogScan(input)).is_ok()
-        {
-            return LRESULT(1);
-        }
-    }
-    if code == HC_ACTION as i32 && active {
-        // SAFETY: WH_KEYBOARD_LL では lparam は KBDLLHOOKSTRUCT を指す。
-        let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let test_mark = TEST_MARK.get().copied().flatten();
         if let Some(input) = platform::input_from_hook(k, test_mark) {
+            // キーの割り当ての画面がキーを記録している間は、キーをそちらへ渡し、エンジンにも OS にも流さない
+            // （一時停止中でも、設定を読めていなくても先に見る）
+            if keyedit::capture(input) {
+                return LRESULT(1);
+            }
+            // 記録が状態を変えうるので、渡す先の条件は記録の後に読む
+            let active = !PAUSED.load(Ordering::Relaxed) && LOADED.load(Ordering::Relaxed);
+            let event = if active {
+                Some(Event::Key(input))
+            } else if investigate_dialog::log_mode() {
+                // スキャンコードの調査中は、一時停止中でも設定を読めていなくても、キーを流さずログに出す（yamy と同じ）
+                Some(Event::LogScan(input))
+            } else {
+                None
+            };
             // エンジンスレッドが居なくなっていたら（送れなかったら）抑制せず流す。
             // そうしないとキーボードが死ぬ。
-            if let Some(tx) = TX.get()
-                && tx.send(Event::Key(input)).is_ok()
+            if let Some(event) = event
+                && let Some(tx) = TX.get()
+                && tx.send(event).is_ok()
             {
                 return LRESULT(1);
             }
