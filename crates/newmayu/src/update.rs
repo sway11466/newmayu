@@ -116,6 +116,28 @@ impl PartialOrd for Version {
     }
 }
 
+/// 新しい版を調べた結果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// 新しい版がある。
+    Newer(Version),
+    /// 今の版が最新。
+    Latest,
+    /// 調べられなかった（理由）。
+    Failed(String),
+}
+
+/// リリースの一覧を取ってきた結果から、新しい版があるかを決める。
+pub fn check(releases: Result<Vec<Release>, String>, current: &Version) -> Check {
+    match releases {
+        Ok(list) => match newest(&list, current) {
+            Some((_, version)) => Check::Newer(version),
+            None => Check::Latest,
+        },
+        Err(reason) => Check::Failed(reason),
+    }
+}
+
 /// `current` より新しい版のうち、いちばん新しいリリースとその版。無ければ `None`。
 /// タグが版の番号として読めないリリースは見ない。
 pub fn newest<'a>(releases: &'a [Release], current: &Version) -> Option<(&'a Release, Version)> {
@@ -230,6 +252,24 @@ mod tests {
     fn newest_skips_unreadable_tag() {
         let releases = [release("nightly"), release("v0.3.0")];
         assert_eq!(newest(&releases, &v("0.2.0")).unwrap().0.tag, "v0.3.0");
+    }
+
+    #[test]
+    fn check_finds_newer_version() {
+        let releases = Ok(vec![release("v0.3.0"), release("v0.2.0")]);
+        assert_eq!(check(releases, &v("0.2.0")), Check::Newer(v("0.3.0")));
+    }
+
+    #[test]
+    fn check_says_latest_when_nothing_newer() {
+        let releases = Ok(vec![release("v0.2.0")]);
+        assert_eq!(check(releases, &v("0.2.0")), Check::Latest);
+    }
+
+    #[test]
+    fn check_passes_fetch_failure() {
+        let releases = Err("つながらない".to_string());
+        assert_eq!(check(releases, &v("0.2.0")), Check::Failed("つながらない".to_string()));
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! - `logFont` = ログダイアログのフォント
 //! - `keyboardLayout` = キーの割り当ての窓で選んだキーボードの種類（yamy に無い）
 //! - `showSwapRows` = キーの割り当ての窓のショートカットの表に、キー入替の行も出すか（`0`・`1`。yamy に無い）
+//! - `checkUpdate` = 新しい版を自動で確認するか（`0`・`1`。無ければ `0`。yamy に無い）
 //!
 //! `.mayu0` から順に読み、無い番号で止まる（yamy と同じ）。
 
@@ -232,6 +233,15 @@ impl Ini {
         self.write("showSwapRows", if on { "1" } else { "0" })
     }
 
+    /// 新しい版を自動で確認するか（yamy に無い）。書いていなければオフ。
+    pub fn check_update(&self) -> bool {
+        self.read("checkUpdate").is_some_and(|v| v.trim() == "1")
+    }
+
+    pub fn set_check_update(&self, on: bool) -> bool {
+        self.write("checkUpdate", if on { "1" } else { "0" })
+    }
+
     /// 値。空の値は無いのと同じ（yamy と同じ）。
     fn read(&self, key: &str) -> Option<String> {
         let mut buf = vec![0u16; BUF_LEN];
@@ -336,6 +346,28 @@ mod tests {
         // yamy では .mayu2 に c が残り、b・c・c になる
         assert_eq!(ini.entries(), ["b;;", "c;;"]);
         let _ = std::fs::remove_file(ini.path());
+    }
+
+    #[test]
+    fn check_update_is_off_when_unwritten() {
+        let ini = Ini::at(
+            std::env::temp_dir().join(format!("newmayu-ini-update-off-{}.ini", std::process::id())),
+        );
+        assert!(!ini.check_update());
+    }
+
+    #[test]
+    fn check_update_keeps_written_value() {
+        let ini = Ini::at(
+            std::env::temp_dir().join(format!("newmayu-ini-update-on-{}.ini", std::process::id())),
+        );
+        assert!(ini.set_check_update(true));
+        let on = ini.check_update();
+        assert!(ini.set_check_update(false));
+        let off = ini.check_update();
+        let _ = std::fs::remove_file(ini.path());
+        assert!(on);
+        assert!(!off);
     }
 
     #[test]
