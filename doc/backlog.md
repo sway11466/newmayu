@@ -4,7 +4,7 @@
 
 ## index
 
-次回採番: bug=10 / feature=26 / refactoring=1.
+次回採番: bug=11 / feature=26 / refactoring=1.
 
 項目（バグ bug / 機能追加 feature / リファクタリング refactoring）を追加するときは、該当カテゴリの採番を +1 して ID を継ぐ。完了した項目は本書から削除し、番号は再利用しない（過去の使用済み番号は `git log -p -- doc/backlog.md | grep -oE '(bug|feature|refactoring)-[0-9]+' | sort -u` で確認できる）。状態は「本書に載っていれば未完了／消えていれば完了」で表す（状態列は持たない）。ゴールは、その作業で何が達成されていれば終わりなのかを1文で書く。手段ではなく到達点を書く。
 
@@ -86,6 +86,14 @@ yamy のソースは、このリポジトリにも手元にも置いていない
 - 背景：ヘルプ（`installer/files/help.html` の `&Repeat` の説明）は、回数について「最大は 10」と書いている。newmayu の実際の動き（`config/parser.rs`）は、回数を書かなければ 10 回、書けばその回数で、10 より多くもできる。つまり、newmayu では 10 は上限ではなく、省略したときの値。ヘルプの文が yamy の説明を写したものなら、yamy では 10 が上限だった可能性がある。その場合は、文面ではなく、動きが yamy と違うという話になる。2026-12-18 の自動タスクが文書とコードを見比べて見つけた。yamy のソースでは確かめていない。
 - 対応：まず調査（自動で修正の印は付けない）。yamy のソースで、`&Repeat` の回数の省略時の値と上限を確かめる。yamy と同じなら、ヘルプを「省略時は 10」に直す。yamy に上限があり、筋が通っているなら、newmayu を合わせるかをオーナーが決める。yamy の動きが不具合か、明らかに不合理なら、newmayu は変えず、ヘルプを newmayu の動きに合わせ、違いを [spec.md](spec.md) に書く。
 - 該当：`installer/files/help.html` の `&Repeat`、`crates/newmayu/src/config/parser.rs` の `&Repeat` の読み取り。
+
+### bug-10
+
+**`&Wait` に 5 秒を超える値を書いたときの動きを、yamy で確かめていない**
+- ゴール：`&Wait` に 5 秒を超える値を書いたときの動きが yamy と同じだと確かめてあり（または、違いを残すと決めてあり）、仕様書とヘルプの説明が newmayu の実際の動きと合っている。
+- 背景：[spec.md](spec.md) とヘルプ（`installer/files/help.html`）は、`&Wait` について「最長 5 秒」と書いている。読んだ人は、5 秒より長く書いたら 5 秒だけ待つ、と受け取りそう。newmayu の実際の動き（`engine.rs`）は、5 秒以下ならその時間だけ待ち、5 秒を超える値ならまったく待たない。yamy がどう動くかは確かめていない。2026-12-18 の自動タスクが文書とコードを見比べて見つけた。
+- 対応：まず調査（自動で修正の印は付けない）。yamy のソースで、5 秒を超える値のときの動きを確かめる。yamy も待たないなら、spec.md とヘルプを「5 秒を超えると待たない」に直す。yamy が 5 秒だけ待つなど、違う動きで筋が通っているなら、newmayu を合わせるかをオーナーが決める。yamy の動きが不具合か、明らかに不合理なら、newmayu は変えず、文書を newmayu の動きに合わせ、違いを spec.md に書く。
+- 該当：`doc/spec.md` の `&Wait`、`installer/files/help.html` の `&Wait`、`crates/newmayu/src/engine.rs` の `&Wait` の扱い。
 
 ## 機能追加
 
