@@ -4,7 +4,7 @@
 
 ## index
 
-次回採番: bug=4 / feature=25 / refactoring=1.
+次回採番: bug=5 / feature=25 / refactoring=1.
 
 項目（バグ bug / 機能追加 feature / リファクタリング refactoring）を追加するときは、該当カテゴリの採番を +1 して ID を継ぐ。完了した項目は本書から削除し、番号は再利用しない（過去の使用済み番号は `git log -p -- doc/backlog.md | grep -oE '(bug|feature|refactoring)-[0-9]+' | sort -u` で確認できる）。状態は「本書に載っていれば未完了／消えていれば完了」で表す（状態列は持たない）。ゴールは、その作業で何が達成されていれば終わりなのかを1文で書く。手段ではなく到達点を書く。
 
@@ -23,6 +23,14 @@
 - 背景：[spec.md](spec.md) は `def alias` を「既存のキー名と同じなら別名が勝つ」としている。newmayu は `load_def_alias` が「キー名は定義済み」のエラーにし、名前からキーを引く所もキー名を別名より先に見る。2026-12-18 の自動タスクがコードを読んで見つけた。動かしてはいない。
 - 対応：自動で修正。再現テスト `def_alias_wins_over_an_existing_key_name`（`def alias A = H` / `key A = B` で H に B が割り当たる）を書いて失敗させてから直す。直す前に、yamy のソースで次の2つを確かめ、yamy に合わせる。確かめられないものは変えない。(1) 別名が既存のキー名と同じとき、名前を引くと別名が先に当たること。(2) 同じ別名を 2 回定義したときの動き（今はエラー）。
 - 該当：`crates/newmayu/src/config/parser.rs` の `load_def_alias` と、名前からキーを引く関数（`key_index_by_non_alias_name` の手前の、`names` と `aliases` を順に見る所）。
+
+### bug-4
+
+**`endif` の無い `if` が黙って通り、include 先の `endif` が親の `if` を閉じる**
+- ゴール：`if` と `endif` の対応が 1 つのファイルの中で閉じる。`endif` の無い `if` と、include 先にだけある `endif` は、yamy と同じ扱いになる。
+- 背景：`if` の段（`can_read`）を include 先と共有していて、ファイルを読み終えたときに段が元に戻っているかを確かめていない。そのため、`endif` を書き忘れた `if` がエラーにならず、その後の行が読まれない範囲に入ったままになる。include 先に `endif` だけがあると、親の `if` を閉じてしまう。yamy はどちらも読み込みエラーにする、というのは 2026-12-18 の自動タスクの調査エージェントの報告で、yamy のソースでは確かめていない。newmayu の側はコードを読んで確かめた。動かしてはいない。
+- 対応：自動で修正。直す前に、yamy のソースで次の2つを確かめ、yamy に合わせる。確かめられないものは変えない。(1) ファイルの終わりで `if` が閉じていないときの動き（エラーか、エラーの文言と行）。(2) include 先の `endif` が、include 元の `if` に届くか。確かめた動きに合わせて、再現テスト（`if_without_endif_is_an_error`、`endif_in_an_included_file_does_not_close_the_outer_if`。名前は確かめた動きに合わせる）を書いて失敗させてから直す。同梱の `.mayu` が今の動きに頼っていないことも確かめる。
+- 該当：`crates/newmayu/src/config/parser.rs` の `load_source`、`load_if`、`load_endif`、`load_include`。
 
 ## 機能追加
 
