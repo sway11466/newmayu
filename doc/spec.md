@@ -144,7 +144,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 | `&MayuDialog(Investigate\|Log, HIDE\|SHOW\|SHOWNA…)` | 調査 / ログのダイアログを出す・隠す | ○ | |
 | `&LogClear` | ログを消す | ○ | |
 | `&ShellExecute(operation, file, parameters, directory, show_command)` | プログラムやファイルを開く | ○ | |
-| `&DirectSSTP(/名前/, protocol [, header…])` | Direct SSTP でゴーストに送る | × | |
+| `&DirectSSTP(/名前/, protocol [, header…])` | Direct SSTP でゴーストに送る | × | 実装しない（yamy との違い：書いてあると読み込みで「`&DirectSSTP` は未対応」のエラーになる） |
 | `&PlugIn(DLL名 [, 関数名, 引数, runAsThread])` | Plugins フォルダの DLL の関数を呼ぶ | × | |
 
 ## 5. 本体（.mayu の外）
