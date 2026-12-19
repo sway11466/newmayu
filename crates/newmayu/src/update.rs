@@ -1,0 +1,302 @@
+//! 自動更新の判断（OS 非依存。yamy に無い機能）。
+//!
+//! GitHub のリリースの一覧（[`Release`]）から、今の版より新しい版を選び、
+//! 落とす添付ファイルを選び、落としたファイルのハッシュ値を照合する。
+//! 一覧を取ってくる・ハッシュ値を計算するのは [`crate::update_os`]。
+
+use std::cmp::Ordering;
+
+/// GitHub のリリース 1 つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// タグの名前（`v0.2.0`）。
+    pub tag: String,
+    pub assets: Vec<Asset>,
+}
+
+/// リリースの添付ファイル 1 つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    /// ファイル名（`newmayu-0.2.0-x64.msi`）。
+    pub name: String,
+    /// 落とす先の URL。
+    pub url: String,
+    /// GitHub が出しているハッシュ値（`sha256:` に 16 進の 64 文字）。出ていなければ `None`。
+    pub digest: Option<String>,
+}
+
+/// 配り方。落とす添付ファイルの種類を決める。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Package {
+    /// インストーラー版（MSI）。
+    Msi,
+    /// zip 版。
+    Zip,
+}
+
+/// 版の番号（`0.2.0`、`1.0.0-beta.1`）。並びは SemVer の順。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    core: [u64; 3],
+    /// `-` の後ろ（プレリリースの印）を `.` で分けたもの。無ければ空。
+    pre: Vec<String>,
+}
+
+impl Version {
+    /// `0.2.0` か `v0.2.0` を読む。`+` の後ろ（ビルドの印）は並びに使わないので捨てる。
+    pub fn parse(text: &str) -> Option<Version> {
+        let text = text.strip_prefix('v').unwrap_or(text);
+        let text = text.split_once('+').map_or(text, |(v, _)| v);
+        let (core_text, pre_text) = match text.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (text, None),
+        };
+        let mut nums = core_text.split('.');
+        let mut core = [0u64; 3];
+        for n in &mut core {
+            *n = nums.next()?.parse().ok()?;
+        }
+        if nums.next().is_some() {
+            return None;
+        }
+        let pre = match pre_text {
+            Some(p) if p.split('.').any(str::is_empty) => return None,
+            Some(p) => p.split('.').map(str::to_string).collect(),
+            None => vec![],
+        };
+        Some(Version { core, pre })
+    }
+
+    /// `0.2.0` の形で書く。
+    pub fn to_text(&self) -> String {
+        let [a, b, c] = self.core;
+        if self.pre.is_empty() {
+            format!("{a}.{b}.{c}")
+        } else {
+            format!("{a}.{b}.{c}-{}", self.pre.join("."))
+        }
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.core.cmp(&other.core).then_with(|| {
+            match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                // プレリリースの印が付いた版は、付いていない同じ番号の版より古い
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (a, b) in self.pre.iter().zip(&other.pre) {
+                        let order = pre_part_cmp(a, b);
+                        if order != Ordering::Equal {
+                            return order;
+                        }
+                    }
+                    self.pre.len().cmp(&other.pre.len())
+                }
+            }
+        })
+    }
+}
+
+/// プレリリースの印の 1 区切りの並び。数どうしは数で、数は文字より古い、文字どうしは文字コード順。
+fn pre_part_cmp(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// `current` より新しい版のうち、いちばん新しいリリースとその版。無ければ `None`。
+/// タグが版の番号として読めないリリースは見ない。
+pub fn newest<'a>(releases: &'a [Release], current: &Version) -> Option<(&'a Release, Version)> {
+    releases
+        .iter()
+        .filter_map(|r| Version::parse(&r.tag).map(|v| (r, v)))
+        .filter(|(_, v)| v > current)
+        .max_by(|(_, a), (_, b)| a.cmp(b))
+}
+
+/// リリースから、配り方に合う添付ファイル（`newmayu-<版>-x64.msi` か `.zip`）を選ぶ。
+pub fn asset<'a>(release: &'a Release, version: &Version, package: Package) -> Option<&'a Asset> {
+    let ext = match package {
+        Package::Msi => "msi",
+        Package::Zip => "zip",
+    };
+    let name = format!("newmayu-{}-x64.{ext}", version.to_text());
+    release.assets.iter().find(|a| a.name == name)
+}
+
+/// 添付ファイルのハッシュ値と、落としたファイルから計算した SHA-256 が合うか。
+/// ハッシュ値が出ていない・SHA-256 でないときは合わないとする。
+pub fn digest_matches(asset: &Asset, sha256: &[u8; 32]) -> bool {
+    let Some(hex) = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) else {
+        return false;
+    };
+    let computed: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    hex.eq_ignore_ascii_case(&computed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(text: &str) -> Version {
+        Version::parse(text).unwrap()
+    }
+
+    fn release(tag: &str) -> Release {
+        Release { tag: tag.to_string(), assets: vec![] }
+    }
+
+    fn file(name: &str, digest: Option<&str>) -> Asset {
+        Asset {
+            name: name.to_string(),
+            url: format!("https://example.invalid/{name}"),
+            digest: digest.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn parse_reads_tag_with_v() {
+        assert_eq!(v("v0.2.0"), v("0.2.0"));
+    }
+
+    #[test]
+    fn parse_rejects_non_version() {
+        assert_eq!(Version::parse("nightly"), None);
+        assert_eq!(Version::parse("v1.2"), None);
+    }
+
+    #[test]
+    fn to_text_writes_without_v() {
+        assert_eq!(v("v1.0.0-beta.1").to_text(), "1.0.0-beta.1");
+    }
+
+    #[test]
+    fn parse_drops_build_metadata() {
+        assert_eq!(v("1.0.0+abc"), v("1.0.0"));
+    }
+
+    #[test]
+    fn minor_compares_as_number() {
+        assert!(v("0.10.0") > v("0.9.0"));
+    }
+
+    #[test]
+    fn prerelease_is_older_than_release() {
+        assert!(v("1.0.0-beta") < v("1.0.0"));
+    }
+
+    #[test]
+    fn prerelease_numbers_compare_as_number() {
+        assert!(v("1.0.0-beta.10") > v("1.0.0-beta.2"));
+    }
+
+    #[test]
+    fn prerelease_number_is_older_than_word() {
+        assert!(v("1.0.0-1") < v("1.0.0-alpha"));
+    }
+
+    #[test]
+    fn prerelease_with_more_parts_is_newer() {
+        assert!(v("1.0.0-alpha.1") > v("1.0.0-alpha"));
+    }
+
+    #[test]
+    fn newest_picks_highest_newer_version() {
+        let releases = [release("v0.3.0"), release("v0.4.0"), release("v0.2.0")];
+        let (found, version) = newest(&releases, &v("0.2.0")).unwrap();
+        assert_eq!(found.tag, "v0.4.0");
+        assert_eq!(version, v("0.4.0"));
+    }
+
+    #[test]
+    fn newest_is_none_when_current_is_latest() {
+        let releases = [release("v0.2.0"), release("v0.1.0")];
+        assert_eq!(newest(&releases, &v("0.2.0")), None);
+    }
+
+    #[test]
+    fn newest_skips_unreadable_tag() {
+        let releases = [release("nightly"), release("v0.3.0")];
+        assert_eq!(newest(&releases, &v("0.2.0")).unwrap().0.tag, "v0.3.0");
+    }
+
+    #[test]
+    fn asset_picks_msi_for_installer() {
+        let mut r = release("v0.3.0");
+        r.assets = vec![file("newmayu-0.3.0-x64.zip", None), file("newmayu-0.3.0-x64.msi", None)];
+        assert_eq!(asset(&r, &v("0.3.0"), Package::Msi).unwrap().name, "newmayu-0.3.0-x64.msi");
+    }
+
+    #[test]
+    fn asset_picks_zip_for_zip() {
+        let mut r = release("v0.3.0");
+        r.assets = vec![file("newmayu-0.3.0-x64.msi", None), file("newmayu-0.3.0-x64.zip", None)];
+        assert_eq!(asset(&r, &v("0.3.0"), Package::Zip).unwrap().name, "newmayu-0.3.0-x64.zip");
+    }
+
+    #[test]
+    fn asset_is_none_when_missing() {
+        let mut r = release("v0.3.0");
+        r.assets = vec![file("newmayu-0.3.0-x64.zip", None)];
+        assert_eq!(asset(&r, &v("0.3.0"), Package::Msi), None);
+    }
+
+    const SHA: [u8; 32] = [
+        0x24, 0x28, 0x52, 0x1f, 0x91, 0x6d, 0xd3, 0xf7, 0xbf, 0xbe, 0xbf, 0x17, 0x86, 0x4d, 0x85,
+        0x74, 0x07, 0x25, 0x43, 0xb2, 0x2d, 0xde, 0x3d, 0xf1, 0x5c, 0xc2, 0xbb, 0x5d, 0x22, 0x56,
+        0xdc, 0xf5,
+    ];
+
+    #[test]
+    fn digest_matches_same_hash() {
+        let a = file(
+            "a.msi",
+            Some("sha256:2428521f916dd3f7bfbebf17864d8574072543b22dde3df15cc2bb5d2256dcf5"),
+        );
+        assert!(digest_matches(&a, &SHA));
+    }
+
+    #[test]
+    fn digest_matches_upper_case_hex() {
+        let a = file(
+            "a.msi",
+            Some("sha256:2428521F916DD3F7BFBEBF17864D8574072543B22DDE3DF15CC2BB5D2256DCF5"),
+        );
+        assert!(digest_matches(&a, &SHA));
+    }
+
+    #[test]
+    fn digest_rejects_other_hash() {
+        let a = file(
+            "a.msi",
+            Some("sha256:0000000000000000000000000000000000000000000000000000000000000000"),
+        );
+        assert!(!digest_matches(&a, &SHA));
+    }
+
+    #[test]
+    fn digest_rejects_missing_digest() {
+        assert!(!digest_matches(&file("a.msi", None), &SHA));
+    }
+
+    #[test]
+    fn digest_rejects_other_algorithm() {
+        let a = file(
+            "a.msi",
+            Some("sha512:2428521f916dd3f7bfbebf17864d8574072543b22dde3df15cc2bb5d2256dcf5"),
+        );
+        assert!(!digest_matches(&a, &SHA));
+    }
+}

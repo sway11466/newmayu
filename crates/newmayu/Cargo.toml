@@ -11,6 +11,9 @@ encoding_rs = "0.8"
 newmayu-ipc = { path = "../ipc" }
 regex = "1"
 windows = { version = "0.62.2", features = [
+    "Data_Json",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Foundation",
