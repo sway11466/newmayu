@@ -1,4 +1,5 @@
-//! ログの見出しに出すビルドの情報（yamy の `LOGNAME`・`COMPUTERNAME`・`__DATE__`・`__TIME__`・コンパイラ）。
+//! ログの見出しとバージョンの画面に出すビルドの情報（yamy の `__DATE__`・`__TIME__`・コンパイラ）。
+//! yamy の `LOGNAME`・`COMPUTERNAME` は入れない（作った人の環境を配布物に入れない）。
 
 use std::process::Command;
 
@@ -26,10 +27,6 @@ fn main() {
         .manifest_optional()
         .expect("res/newmayu.rc をコンパイルできない");
     println!("cargo:rerun-if-changed=res");
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    let host = std::env::var("COMPUTERNAME")
-        .unwrap_or_default()
-        .to_lowercase();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let compiler = Command::new(rustc)
         .arg("-V")
@@ -51,9 +48,6 @@ fn main() {
         t.year
     );
     let time = format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
-    println!("cargo:rustc-env=NEWMAYU_BUILT_BY={user}@{host} ({date} {time}, {compiler})");
-    // バージョン情報の画面では 3 行に分けて出す
-    println!("cargo:rustc-env=NEWMAYU_BUILT_WHO={user}@{host}");
     println!("cargo:rustc-env=NEWMAYU_BUILT_AT={date} {time}");
     println!("cargo:rustc-env=NEWMAYU_COMPILER={compiler}");
 }

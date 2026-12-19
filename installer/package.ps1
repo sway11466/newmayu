@@ -10,6 +10,9 @@ $version = (Select-String -Path crates\newmayu\Cargo.toml -Pattern '^version = "
 $name = "newmayu-$version-x64"
 $dist = Join-Path $root 'target\dist'
 
+# コンパイラが exe に書き込むパス（エラーで止まった場所の表示など）から、作った人のフォルダを除く
+$userDir = $env:USERPROFILE
+$env:RUSTFLAGS = "--remap-path-prefix=$userDir\.cargo=~\.cargo --remap-path-prefix=$userDir\.rustup=~\.rustup --remap-path-prefix=$root=newmayu"
 cargo build --release --workspace
 if ($LASTEXITCODE -ne 0) { throw 'cargo build に失敗' }
 

@@ -197,7 +197,12 @@ pub fn banner(cleared: bool) {
     let started = STARTED.get_or_init(|| now.clone());
     crate::log!("{RULE}");
     crate::log!("newmayu {}", crate::version_dialog::version());
-    crate::log!("  built by {}", env!("NEWMAYU_BUILT_BY"));
+    // yamy の「built by ユーザー名@コンピューター名」は出さない（作った人の環境を配布物に入れない）
+    crate::log!(
+        "  {}, {}",
+        env!("NEWMAYU_BUILT_AT"),
+        env!("NEWMAYU_COMPILER")
+    );
     crate::log!("started at {started}");
     crate::log!("{}", crate::version_dialog::module_path());
     crate::log!("{RULE}");

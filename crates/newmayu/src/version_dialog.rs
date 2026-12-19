@@ -60,7 +60,8 @@ fn dlg() -> Option<HWND> {
 }
 
 /// 画面に出す文面（yamy の `IDS_version` の並び）。
-fn text(version: &str, who: &str, at: &str, compiler: &str, module: &str) -> String {
+/// yamy の「built by ユーザー名@コンピューター名」は出さない（作った人の環境を配布物に入れない）。
+fn text(version: &str, at: &str, compiler: &str, module: &str) -> String {
     [
         &format!("newmayu {version}"),
         &format!("  {HOMEPAGE}"),
@@ -68,7 +69,6 @@ fn text(version: &str, who: &str, at: &str, compiler: &str, module: &str) -> Str
         "Copyright (C) 2026,",
         "  sway",
         "",
-        &format!("built by {who}"),
         &format!("  {at}"),
         &format!("  {compiler}"),
         "",
@@ -97,13 +97,14 @@ fn status_text(result: &Check) -> String {
 }
 
 /// 版。ログの見出し（[`crate::log_dialog::banner`]）もこれを使う。
+/// yamy の「(UNICODE)」は付けない（newmayu は Unicode のビルドしか無く、見分ける意味が無い）。
 pub(crate) fn version() -> String {
     let debug = if cfg!(debug_assertions) {
         " (DEBUG)"
     } else {
         ""
     };
-    format!("{}{debug} (UNICODE)", env!("CARGO_PKG_VERSION"))
+    format!("{}{debug}", env!("CARGO_PKG_VERSION"))
 }
 
 /// 自分の exe のパス。ログの見出しもこれを使う。
@@ -291,7 +292,6 @@ unsafe extern "system" fn version_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM
                     edit,
                     &text(
                         &version(),
-                        env!("NEWMAYU_BUILT_WHO"),
                         env!("NEWMAYU_BUILT_AT"),
                         env!("NEWMAYU_COMPILER"),
                         &module_path(),
@@ -384,6 +384,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn version_has_no_unicode_mark() {
+        assert!(!version().contains("UNICODE"));
+    }
+
+    #[test]
     fn status_text_shows_newer_version() {
         let found = Check::Newer(Version::parse("0.3.0").unwrap());
         assert_eq!(status_text(&found), "新しい版 0.3.0 があります");
@@ -403,24 +408,21 @@ mod tests {
     #[test]
     fn text_follows_the_layout_of_yamy() {
         let t = text(
-            "0.2.0 (UNICODE)",
-            "me@pc",
+            "0.2.0",
             "Dec  6 2026 12:00:00",
             "rustc 1.90.0",
             r"C:\newmayu\newmayu.exe",
         );
         let lines: Vec<&str> = t.split("\r\n").collect();
-        assert_eq!(lines[0], "newmayu 0.2.0 (UNICODE)");
+        assert_eq!(lines[0], "newmayu 0.2.0");
         assert_eq!(lines[1], format!("  {HOMEPAGE}"));
         assert_eq!(lines[3..5], ["Copyright (C) 2026,", "  sway"]);
-        assert_eq!(
-            lines[6..9],
-            ["built by me@pc", "  Dec  6 2026 12:00:00", "  rustc 1.90.0"]
-        );
-        assert_eq!(lines[10], r"  C:\newmayu\newmayu.exe");
-        assert_eq!(lines[12], "This program derived from");
-        assert_eq!(lines[13], "  YAMY");
-        assert_eq!(lines[17], "  窓使いの憂鬱");
-        assert_eq!(lines.len(), 21);
+        assert_eq!(lines[6..8], ["  Dec  6 2026 12:00:00", "  rustc 1.90.0"]);
+        assert_eq!(lines[9], r"  C:\newmayu\newmayu.exe");
+        assert_eq!(lines[11], "This program derived from");
+        assert_eq!(lines[12], "  YAMY");
+        assert_eq!(lines[16], "  窓使いの憂鬱");
+        assert_eq!(lines.len(), 20);
+        assert!(!t.contains("built by"));
     }
 }
