@@ -3,15 +3,19 @@
 //! - GitHub のリリースの一覧を WinHTTP で取ってきて、JSON を Windows.Data.Json で読む
 //! - 落としたファイルの SHA-256 を BCrypt で計算する
 //! - 自動の確認（起動したときと、その後 24 時間ごと）と、新しい版の通知・押されたボタンの処理
+//! - 配り方の見分け（Windows Installer の記録）と、新しい版の添付ファイルを落としてハッシュ値を照合する
+//! - zip 版の入れ替え（tar.exe で展開して置く）と、入れ替えた後の再起動
 //!
 //! どれを選ぶか・合うかの判断は [`crate::update`]。
 
 use std::ffi::c_void;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use windows::Data::Json::{JsonArray, JsonObject, JsonValueType};
+use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
@@ -22,16 +26,25 @@ use windows::Win32::Security::Cryptography::{
     BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
     BCryptFinishHash, BCryptHashData,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::System::ApplicationInstallationAndServicing::{
+    INSTALLSTATE_LOCAL, MsiEnumRelatedProductsW, MsiGetComponentPathW,
+};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::log;
-use crate::setting::Ini;
+use crate::setting::{self, Ini};
 use crate::toast;
-use crate::update::{self, Answer, Asset, Check, Release, Version};
+use crate::update::{self, Answer, Asset, Check, Package, Release, Version};
 
 /// リリースの一覧を取る先（GitHub の REST API）。
 const RELEASES_HOST: &str = "api.github.com";
 const RELEASES_PATH: &str = "/repos/sway11466/newmayu/releases";
+
+/// インストーラー（`installer/main.wxs`）の UpgradeCode。版が変わっても同じ。
+const UPGRADE_CODE: &str = "{DC182E49-51E3-45C1-B230-17362E88EF00}";
+/// インストーラーの、`newmayu.exe` を入れる部品の ID（`installer/main.wxs` で固定している）。
+const EXE_COMPONENT: &str = "{F5438432-FC7E-5CB9-9A73-444AB22EC49C}";
 
 /// 自動の確認の間隔。
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -109,7 +122,7 @@ pub fn answer(args: &str) {
 
 /// newmayu のリリースの一覧（新しい順に 1 ページ分）を GitHub から取ってくる。
 pub fn fetch_releases() -> Result<Vec<Release>, String> {
-    let body = https_get(RELEASES_HOST, RELEASES_PATH)?;
+    let body = https_get(RELEASES_HOST, RELEASES_PATH, "application/vnd.github+json")?;
     let text =
         String::from_utf8(body).map_err(|e| format!("リリースの一覧が UTF-8 でない: {e}"))?;
     parse_releases(&text)
@@ -176,8 +189,279 @@ impl Drop for Internet {
     }
 }
 
-/// `https://<host><path>` を GET して、本文を返す。状態コードが 200 でなければ失敗。
-fn https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
+/// 動いている newmayu の配り方。Windows Installer にインストーラー版の newmayu の記録があり、
+/// その exe が今の exe ならインストーラー版。それ以外は zip 版。
+pub fn package() -> Package {
+    let Ok(exe) = std::env::current_exe() else {
+        return Package::Zip;
+    };
+    let exe = exe.to_string_lossy();
+    if installed_exes().iter().any(|p| update::same_path(p, &exe)) {
+        Package::Msi
+    } else {
+        Package::Zip
+    }
+}
+
+/// Windows Installer の記録にある、インストーラー版の `newmayu.exe` のパス（入っている製品ごと）。
+fn installed_exes() -> Vec<String> {
+    let upgrade = HSTRING::from(UPGRADE_CODE);
+    let component = HSTRING::from(EXE_COMPONENT);
+    let mut paths = Vec::new();
+    for index in 0.. {
+        // 製品コードは波括弧付きの GUID（38 文字）と NUL
+        let mut product = [0u16; 39];
+        // SAFETY: upgrade は NUL 終端。product は 39 文字書ける。
+        let r =
+            unsafe { MsiEnumRelatedProductsW(&upgrade, None, index, PWSTR(product.as_mut_ptr())) };
+        if r != 0 {
+            break;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: product・component は NUL 終端。buf は len 文字書ける。
+        let state = unsafe {
+            MsiGetComponentPathW(
+                PCWSTR(product.as_ptr()),
+                &component,
+                Some(PWSTR(buf.as_mut_ptr())),
+                Some(&mut len),
+            )
+        };
+        if state == INSTALLSTATE_LOCAL {
+            paths.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+    }
+    paths
+}
+
+/// 入れ替えに使う、新しい版の添付ファイルを `dir` に落とし、ハッシュ値を照合する。
+/// 落としたファイルのパスと版を返す。合わなければ落としたファイルを消して理由を返す。
+pub fn prepare(
+    current: &Version,
+    package: Package,
+    dir: &Path,
+) -> Result<(Version, PathBuf), String> {
+    let (version, asset) = update::pick(&fetch_releases()?, current, package)?;
+    Ok((version, download(&asset, dir)?))
+}
+
+/// 添付ファイルを `dir` に落とし、ハッシュ値を照合する。合わなければ消して理由を返す。
+pub fn download(asset: &Asset, dir: &Path) -> Result<PathBuf, String> {
+    let (host, path) = update::https_parts(&asset.url)
+        .ok_or_else(|| format!("落とす先が https でない: {}", asset.url))?;
+    let body = https_get(host, path, "application/octet-stream")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{} を作れない: {e}", dir.display()))?;
+    let file = dir.join(&asset.name);
+    std::fs::write(&file, &body).map_err(|e| format!("{} に書けない: {e}", file.display()))?;
+    let matched = sha256_file(&file).map(|h| update::digest_matches(asset, &h));
+    if matched != Ok(true) {
+        let _ = std::fs::remove_file(&file);
+    }
+    match matched {
+        Ok(true) => Ok(file),
+        Ok(false) => Err(format!("{} のハッシュ値が合わない", asset.name)),
+        Err(e) => Err(e),
+    }
+}
+
+// 同梱する `.mayu` の名前と中身（`BUNDLED_MAYU`。build.rs が `installer/files` から作る）
+include!(concat!(env!("OUT_DIR"), "/bundled_mayu.rs"));
+
+/// zip 版を新しい版に入れ替える。新しい版の zip を落として照合し、展開し、exe のフォルダに置く。
+/// 入れ替えた版を返す。再起動はしない（[`restart`]）。
+pub fn update_zip(current: &Version) -> Result<Version, String> {
+    let work = std::env::temp_dir().join("newmayu-update");
+    let _ = std::fs::remove_dir_all(&work);
+    let result = prepare(current, Package::Zip, &work).and_then(|(version, zip)| {
+        let new = extract(&zip, &work.join("new"), &version)?;
+        install_zip(&new, &setting::exe_dir()?, BUNDLED_MAYU, stamp())?;
+        Ok(version)
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// 改名した古い exe・DLL の名前に付ける印（今の時刻、秒）。
+fn stamp() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Windows に入っている tar.exe。
+fn tar_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&root).join(r"System32\tar.exe")
+}
+
+/// zip を `staging` に展開し（Windows の tar.exe）、中の `newmayu-<版>-x64` フォルダを返す。
+fn extract(zip: &Path, staging: &Path, version: &Version) -> Result<PathBuf, String> {
+    use std::os::windows::process::CommandExt;
+    /// tar.exe のコンソールの窓を出さない。
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::fs::remove_dir_all(staging);
+    std::fs::create_dir_all(staging)
+        .map_err(|e| format!("{} を作れない: {e}", staging.display()))?;
+    let status = std::process::Command::new(tar_exe())
+        .arg("-x")
+        .arg("-f")
+        .arg(zip)
+        .arg("-C")
+        .arg(staging)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("tar.exe を起こせない: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "{} を展開できない（tar.exe {status}）",
+            zip.display()
+        ));
+    }
+    let dir = staging.join(format!("newmayu-{}-x64", version.to_text()));
+    if dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(format!("{} に {} が無い", zip.display(), dir.display()))
+    }
+}
+
+/// 新しい版のファイル（`new` にあるもの）を `dir` に置く。扱いは [`update::placement`]。
+/// 動いている exe・DLL は `<名前>.<stamp>.old` に改名してから置く。
+/// 途中で失敗したら、改名した exe・DLL を元に戻して理由を返す（先に上書きしたファイルは戻らない）。
+pub fn install_zip(
+    new: &Path,
+    dir: &Path,
+    bundled: &[(&str, &[u8])],
+    stamp: u64,
+) -> Result<(), String> {
+    let mut names: Vec<String> = std::fs::read_dir(new)
+        .map_err(|e| format!("{} が読めない: {e}", new.display()))?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut plan = Vec::new();
+    for name in names {
+        let existing = std::fs::read(dir.join(&name)).ok();
+        let old = bundled
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+            .map(|(_, b)| *b);
+        plan.push((update::placement(&name, existing.as_deref(), old), name));
+    }
+    // 改名する exe・DLL を先に置く。失敗しやすく、戻せるため
+    plan.sort_by_key(|(p, _)| *p != update::Placement::Swap);
+    let mut swapped = Vec::new();
+    let result = plan.iter().try_for_each(|(placement, name)| {
+        let target = dir.join(name);
+        match placement {
+            update::Placement::Keep => {
+                log!("入れ替え: {name} は残す");
+                Ok(())
+            }
+            update::Placement::Swap => {
+                if target.exists() {
+                    let old = dir.join(update::leftover_name(name, stamp));
+                    std::fs::rename(&target, &old)
+                        .map_err(|e| format!("{} を改名できない: {e}", target.display()))?;
+                    swapped.push((target.clone(), old));
+                }
+                copy(&new.join(name), &target)
+            }
+            update::Placement::Copy => copy(&new.join(name), &target),
+        }
+    });
+    if result.is_err() {
+        for (target, old) in swapped.iter().rev() {
+            let _ = std::fs::remove_file(target);
+            if let Err(e) = std::fs::rename(old, target) {
+                log!("入れ替え: {} を戻せない: {e}", target.display());
+            }
+        }
+    }
+    result
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("{} に書けない: {e}", to.display()))
+}
+
+/// 入れ替えで改名した古い exe・DLL を消す。まだ使われていて消せないものは次に回す。
+pub fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if update::is_leftover(&name) && std::fs::remove_file(entry.path()).is_ok() {
+            log!("入れ替えで改名した {name} を消した");
+        }
+    }
+}
+
+/// 新しい版の newmayu を起こす。`args` を渡し、今の newmayu が終わるのを待ってから
+/// 始めるよう `--updated <今のプロセス ID>` を付ける。今の newmayu は、この後に自分で終わる。
+pub fn restart(args: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("自分のパスが分からない: {e}"))?;
+    std::process::Command::new(&exe)
+        .arg(UPDATED_ARG)
+        .arg(std::process::id().to_string())
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{} を起こせない: {e}", exe.display()))
+}
+
+/// 入れ替えの後の再起動に要るもの（[`set_restart`]）。
+struct Restart {
+    /// 新しい版に渡す引数。
+    args: Vec<String>,
+    /// 今の newmayu を終わらせる。
+    quit: Box<dyn Fn() + Send + Sync>,
+}
+
+static RESTART: OnceLock<Restart> = OnceLock::new();
+
+/// 入れ替えの後の再起動に要るものを、常駐を始めたときに覚えておく。
+/// `args` は新しい版に渡す引数、`quit` は今の newmayu を終わらせる。
+pub fn set_restart(args: Vec<String>, quit: Box<dyn Fn() + Send + Sync>) {
+    let _ = RESTART.set(Restart { args, quit });
+}
+
+/// zip 版を新しい版に入れ替え、新しい版を起こして今の newmayu を終わらせる。入れ替えた版を返す。
+pub fn update_zip_and_restart(current: &Version) -> Result<Version, String> {
+    let restart_with = RESTART
+        .get()
+        .ok_or_else(|| "再起動のしかたが決まっていない".to_string())?;
+    let version = update_zip(current)?;
+    restart(&restart_with.args)
+        .map_err(|e| format!("{} に入れ替えたが、{e}", version.to_text()))?;
+    (restart_with.quit)();
+    Ok(version)
+}
+
+/// 入れ替えの後に起こされたことを示す引数。後ろに古い newmayu のプロセス ID が続く。
+pub const UPDATED_ARG: &str = "--updated";
+
+/// プロセス `pid` が終わるのを `timeout` まで待つ。もう居なければすぐ戻る。終わったら `true`。
+pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    // SAFETY: 引数は値だけ。返ったハンドルは閉じる。
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let r = WaitForSingleObject(process, timeout.as_millis().min(u32::MAX as u128) as u32);
+        let _ = CloseHandle(process);
+        r == WAIT_OBJECT_0
+    }
+}
+
+/// `https://host/path` を GET する。`accept` は受け取る形（Accept の値）。転送先へは WinHTTP がたどる。
+fn https_get(host: &str, path: &str, accept: &str) -> Result<Vec<u8>, String> {
     let agent = HSTRING::from(format!("newmayu/{}", env!("CARGO_PKG_VERSION")));
     unsafe {
         let session = Internet::new(
@@ -211,9 +495,7 @@ fn https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
             ),
             "WinHttpOpenRequest",
         )?;
-        let headers: Vec<u16> = "Accept: application/vnd.github+json"
-            .encode_utf16()
-            .collect();
+        let headers: Vec<u16> = format!("Accept: {accept}").encode_utf16().collect();
         WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
             .map_err(|e| format!("{host} に送れない: {e}"))?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())
@@ -343,6 +625,245 @@ mod tests {
     #[test]
     fn sha256_file_fails_for_missing_file() {
         assert!(sha256_file(Path::new(r"C:\newmayu-no-such-file")).is_err());
+    }
+
+    #[test]
+    fn test_exe_is_not_installer_package() {
+        // テストの exe は target の中にあり、インストーラーが入れた exe ではない
+        assert_eq!(package(), Package::Zip);
+    }
+
+    /// その PC に入っているインストーラー版を見るので普段は流さない
+    /// （`cargo test -- --ignored installed_exes --nocapture`）。入っていれば、そのパスが出る。
+    #[test]
+    #[ignore]
+    fn installed_exes_are_newmayu_exe() {
+        let paths = installed_exes();
+        eprintln!("{paths:?}");
+        assert!(
+            paths
+                .iter()
+                .all(|p| p.to_lowercase().ends_with(r"\newmayu.exe"))
+        );
+    }
+
+    /// ネットにつなぐので普段は流さない（`cargo test -- --ignored download`）。
+    #[test]
+    #[ignore]
+    fn download_gets_zip_of_v0_2_0_with_matching_digest() {
+        let releases = fetch_releases().unwrap();
+        let release = releases.iter().find(|r| r.tag == "v0.2.0").unwrap();
+        let version = Version::parse("0.2.0").unwrap();
+        let asset = update::asset(release, &version, Package::Zip).unwrap();
+        let dir = std::env::temp_dir().join(format!("newmayu-download-{}", std::process::id()));
+        let file = download(asset, &dir).unwrap();
+        let size = std::fs::metadata(&file).unwrap().len();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(size > 0);
+    }
+
+    /// ネットにつなぐので普段は流さない（`cargo test -- --ignored download`）。
+    #[test]
+    #[ignore]
+    fn download_rejects_wrong_digest() {
+        let releases = fetch_releases().unwrap();
+        let release = releases.iter().find(|r| r.tag == "v0.2.0").unwrap();
+        let version = Version::parse("0.2.0").unwrap();
+        let mut asset = update::asset(release, &version, Package::Zip)
+            .unwrap()
+            .clone();
+        asset.digest = Some(format!("sha256:{}", "0".repeat(64)));
+        let dir = std::env::temp_dir().join(format!("newmayu-download-bad-{}", std::process::id()));
+        let result = download(&asset, &dir);
+        let left = dir.join(&asset.name).exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            result,
+            Err("newmayu-0.2.0-x64.zip のハッシュ値が合わない".to_string())
+        );
+        assert!(!left);
+    }
+
+    /// テストごとの空のフォルダ。
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("newmayu-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, name: &str, text: &str) {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    fn read(dir: &Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    #[test]
+    fn install_zip_replaces_files_by_placement() {
+        let root = temp("install");
+        let new = root.join("new");
+        let dir = root.join("dir");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "newmayu.exe",
+            "help.html",
+            "yamy.ini",
+            "109.mayu",
+            "104.mayu",
+            "new.mayu",
+        ] {
+            write(&new, name, &format!("new {name}"));
+        }
+        write(&dir, "newmayu.exe", "old exe");
+        write(&dir, "help.html", "old help");
+        write(&dir, "yamy.ini", "my ini");
+        write(&dir, "109.mayu", "bundled 109");
+        write(&dir, "104.mayu", "my 104");
+        write(&dir, "mine.mayu", "mine");
+        let bundled: &[(&str, &[u8])] =
+            &[("109.mayu", b"bundled 109"), ("104.mayu", b"bundled 104")];
+
+        let result = install_zip(&new, &dir, bundled, 7);
+
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let got = (
+            read(&dir, "newmayu.exe"),
+            read(&dir, "newmayu.exe.7.old"),
+            read(&dir, "help.html"),
+            read(&dir, "yamy.ini"),
+            read(&dir, "109.mayu"),
+            read(&dir, "104.mayu"),
+            read(&dir, "new.mayu"),
+            read(&dir, "mine.mayu"),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(result, Ok(()));
+        assert_eq!(names.len(), 8);
+        assert_eq!(
+            got,
+            (
+                "new newmayu.exe".to_string(),
+                "old exe".to_string(),
+                "new help.html".to_string(),
+                "my ini".to_string(),
+                "new 109.mayu".to_string(),
+                "my 104".to_string(),
+                "new new.mayu".to_string(),
+                "mine".to_string(),
+            )
+        );
+    }
+
+    #[test]
+    fn install_zip_puts_exe_back_when_it_fails() {
+        let root = temp("install-fail");
+        let new = root.join("new");
+        let dir = root.join("dir");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&new, "newmayu.exe", "new exe");
+        // 上書きする先がフォルダなので、コピーに失敗する
+        write(&new, "help.html", "new help");
+        std::fs::create_dir_all(dir.join("help.html")).unwrap();
+        write(&dir, "newmayu.exe", "old exe");
+
+        let result = install_zip(&new, &dir, &[], 7);
+
+        let exe = read(&dir, "newmayu.exe");
+        let left = dir.join("newmayu.exe.7.old").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_err());
+        assert_eq!(exe, "old exe");
+        assert!(!left);
+    }
+
+    #[test]
+    fn remove_leftovers_removes_only_renamed_files() {
+        let dir = temp("leftovers");
+        write(&dir, "newmayu_hook.dll.5.old", "");
+        write(&dir, "newmayu.exe.5.old", "");
+        write(&dir, "mine.old", "");
+        write(&dir, "newmayu.exe", "");
+
+        remove_leftovers(&dir);
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names, ["mine.old", "newmayu.exe"]);
+    }
+
+    #[test]
+    fn extract_unpacks_zip_made_by_tar() {
+        let root = temp("extract");
+        let src = root.join("newmayu-9.9.9-x64");
+        std::fs::create_dir_all(&src).unwrap();
+        write(&src, "help.html", "help");
+        let zip = root.join("newmayu-9.9.9-x64.zip");
+        let made = std::process::Command::new(tar_exe())
+            .args(["-a", "-c", "-f"])
+            .arg(&zip)
+            .arg("-C")
+            .arg(&root)
+            .arg("newmayu-9.9.9-x64")
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        let result = extract(
+            &zip,
+            &root.join("staging"),
+            &Version::parse("9.9.9").unwrap(),
+        );
+
+        let text = result
+            .as_ref()
+            .ok()
+            .map(|d| std::fs::read_to_string(d.join("help.html")).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(text.as_deref(), Some("help"));
+    }
+
+    #[test]
+    fn bundled_mayu_has_files_of_installer() {
+        let names: Vec<&str> = BUNDLED_MAYU.iter().map(|(n, _)| *n).collect();
+        assert!(names.contains(&"109.mayu"));
+        assert!(
+            BUNDLED_MAYU
+                .iter()
+                .all(|(n, b)| n.ends_with(".mayu") && !b.is_empty())
+        );
+    }
+
+    /// ネットにつなぐので普段は流さない（`cargo test -- --ignored install_zip_from_github`）。
+    #[test]
+    #[ignore]
+    fn install_zip_from_github_into_empty_folder() {
+        let root = temp("github-zip");
+        let (version, zip) =
+            prepare(&Version::parse("0.1.0").unwrap(), Package::Zip, &root).unwrap();
+        let new = extract(&zip, &root.join("new"), &version).unwrap();
+        let dir = root.join("dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = install_zip(&new, &dir, BUNDLED_MAYU, 1);
+        let exe = dir.join("newmayu.exe").is_file();
+        let dll = dir.join("newmayu_hook.dll").is_file();
+        let ini = dir.join("yamy.ini").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        eprintln!("{}", version.to_text());
+        assert_eq!(result, Ok(()));
+        assert!(exe && dll);
+        // yamy.ini は無ければ無いまま（触らない）
+        assert!(!ini);
     }
 
     /// ネットにつなぐので普段は流さない（`cargo test -- --ignored fetch_releases`）。

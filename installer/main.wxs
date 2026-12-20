@@ -41,7 +41,9 @@
     </StandardDirectory>
 
     <ComponentGroup Id="Files" Directory="INSTALLFOLDER">
-      <Component>
+      <Component Guid="{F5438432-FC7E-5CB9-9A73-444AB22EC49C}">
+        <!-- 部品の ID は固定する。動いている newmayu がインストーラー版かを、この ID で Windows Installer に聞く
+             （crates/newmayu/src/update_os.rs）。0.1.0・0.2.0 で WiX が付けた ID と同じ -->
         <File Id="newmayu.exe" Source="$(var.BinDir)\newmayu.exe" KeyPath="yes" />
       </Component>
       <Component>

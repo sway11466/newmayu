@@ -16,6 +16,10 @@
 //! `newmayu --toast -Embedding` は、newmayu が動いていないときに通知のボタンが押され、
 //! Windows が起こしたとき（[`newmayu::toast`]）。押されたものを処理して終わる。常駐は始めない。
 //!
+//! `--updated <pid>` は、zip 版の入れ替えの後に古い newmayu が新しい版を起こすときに付ける
+//! （[`newmayu::update_os::restart`]）。そのプロセスが終わるのを待ってから始める。
+//! 起動したときに、入れ替えで改名した古い exe・DLL を消す。
+//!
 //! 常駐中は、起動したときと、その後 24 時間ごとに新しい版を確認する（`yamy.ini` でオンのとき。
 //! [`newmayu::update_os::watch`]）。
 //!
@@ -58,7 +62,8 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, IsDialogMessageW, KBDLLHOOKSTRUCT,
     LLMHF_INJECTED, MB_ICONERROR, MB_OK, MSG, MSLLHOOKSTRUCT, MessageBoxW, PostQuitMessage,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_QUIT,
 };
 use windows::core::HSTRING;
 
@@ -93,6 +98,8 @@ use newmayu_ipc::{
 const QUIT_WAIT: Duration = Duration::from_secs(2);
 /// `&Sync` で同期キーの通知を待つ上限（yamy と同じ 5 秒）。
 const SYNC_WAIT: Duration = Duration::from_secs(5);
+/// 入れ替えの後に起こされたとき、古い newmayu が終わるのを待つ上限。
+const UPDATED_WAIT: Duration = Duration::from_secs(30);
 /// 通知のボタンから起こされたとき、押されたものが届くのを待つ上限。
 const ACTIVATION_WAIT: Duration = Duration::from_secs(30);
 
@@ -224,6 +231,8 @@ struct Args {
     test_mark: Option<usize>,
     /// テスト用。`yamy.ini` を見ずに読む `.mayu`。
     test_mayu: Option<PathBuf>,
+    /// 入れ替えの後に起こされた。古い newmayu のプロセス ID（`--updated <pid>`）。
+    updated: Option<u32>,
 }
 
 const USAGE: &str = "使い方: newmayu [-Dシンボル…] [--log <path>] [--test-input <印(16進)>] [--test-mayu <file.mayu>]";
@@ -247,6 +256,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut log = None;
     let mut test_mark = None;
     let mut test_mayu = None;
+    let mut updated = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         if a == "--log" {
@@ -264,6 +274,11 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 (Some(p), None) => test_mayu = Some(PathBuf::from(p)),
                 _ => return Err(USAGE.to_string()),
             }
+        } else if a == update_os::UPDATED_ARG {
+            match (it.next().and_then(|p| p.parse().ok()), &updated) {
+                (Some(pid), None) => updated = Some(pid),
+                _ => return Err(USAGE.to_string()),
+            }
         } else if let Some(sym) = a.strip_prefix("-D") {
             symbols.push(sym.to_string());
         } else {
@@ -275,7 +290,26 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         log,
         test_mark,
         test_mayu,
+        updated,
     })
+}
+
+/// 入れ替えの後に新しい版を起こすときに渡す引数（`--updated` は [`update_os::restart`] が付ける）。
+fn restart_args(args: &Args) -> Vec<String> {
+    let mut out: Vec<String> = args.symbols.iter().map(|s| format!("-D{s}")).collect();
+    if let Some(p) = &args.log {
+        out.push("--log".to_string());
+        out.push(p.to_string_lossy().into_owned());
+    }
+    if let Some(m) = args.test_mark {
+        out.push("--test-input".to_string());
+        out.push(format!("{m:#x}"));
+    }
+    if let Some(p) = &args.test_mayu {
+        out.push("--test-mayu".to_string());
+        out.push(p.to_string_lossy().into_owned());
+    }
+    out
 }
 
 /// 設定を読む（yamy の `load`）。読むたびに `yamy.ini` を見直す。
@@ -774,6 +808,15 @@ fn main() -> ExitCode {
     if let Err(e) = log::init(args.log.as_deref()) {
         return fatal(&e);
     }
+    // 入れ替えの後なら、古い newmayu がフックを外して終わるのを待ってから始める
+    if let Some(pid) = args.updated
+        && !update_os::wait_for_exit(pid, UPDATED_WAIT)
+    {
+        log!("入れ替える前の newmayu（{pid}）が {UPDATED_WAIT:?} 待っても終わらない");
+    }
+    if let Ok(dir) = setting::exe_dir() {
+        update_os::remove_leftovers(&dir);
+    }
     // SAFETY: 引数なし。
     UI_THREAD.store(
         unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
@@ -941,6 +984,15 @@ fn main() -> ExitCode {
         },
         Err(e) => log!("{e}"),
     });
+    let ui_thread = UI_THREAD.load(Ordering::Relaxed);
+    update_os::set_restart(
+        restart_args(&args),
+        Box::new(move || {
+            log!("新しい版に入れ替えたので終了");
+            // SAFETY: ui_thread はメッセージループを回しているこのスレッド。
+            let _ = unsafe { PostThreadMessageW(ui_thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }),
+    );
     update_os::watch();
 
     let mut msg = MSG::default();
@@ -1000,7 +1052,50 @@ mod tests {
             log: None,
             test_mark: None,
             test_mayu: None,
+            updated: None,
         }
+    }
+
+    #[test]
+    fn updated_takes_pid() {
+        assert_eq!(
+            a(&["--updated", "1234"]),
+            Ok(Args {
+                updated: Some(1234),
+                ..args()
+            })
+        );
+        assert!(a(&["--updated"]).is_err());
+        assert!(a(&["--updated", "x"]).is_err());
+        assert!(a(&["--updated", "1", "--updated", "2"]).is_err());
+    }
+
+    #[test]
+    fn restart_args_round_trip_without_updated() {
+        let given = a(&[
+            "--updated",
+            "1",
+            "-DUSE109",
+            "--log",
+            "n.log",
+            "--test-input",
+            "0x6e6d",
+            "--test-mayu",
+            "t.mayu",
+        ])
+        .unwrap();
+        let back = a(&restart_args(&given)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>())
+        .unwrap();
+        assert_eq!(
+            back,
+            Args {
+                updated: None,
+                ..given
+            }
+        );
     }
 
     fn strings(v: &[&str]) -> Vec<String> {

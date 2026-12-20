@@ -150,12 +150,17 @@ pub fn newest<'a>(releases: &'a [Release], current: &Version) -> Option<(&'a Rel
 
 /// リリースから、配り方に合う添付ファイル（`newmayu-<版>-x64.msi` か `.zip`）を選ぶ。
 pub fn asset<'a>(release: &'a Release, version: &Version, package: Package) -> Option<&'a Asset> {
+    let name = asset_name(version, package);
+    release.assets.iter().find(|a| a.name == name)
+}
+
+/// 配り方に合う添付ファイルの名前（`newmayu-<版>-x64.msi` か `.zip`）。
+fn asset_name(version: &Version, package: Package) -> String {
     let ext = match package {
         Package::Msi => "msi",
         Package::Zip => "zip",
     };
-    let name = format!("newmayu-{}-x64.{ext}", version.to_text());
-    release.assets.iter().find(|a| a.name == name)
+    format!("newmayu-{}-x64.{ext}", version.to_text())
 }
 
 /// 添付ファイルのハッシュ値と、落としたファイルから計算した SHA-256 が合うか。
@@ -170,6 +175,91 @@ pub fn digest_matches(asset: &Asset, sha256: &[u8; 32]) -> bool {
     };
     let computed: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
     hex.eq_ignore_ascii_case(&computed)
+}
+
+/// 入れ替えに使う、新しい版とその添付ファイルを選ぶ。新しい版が無い・合う添付ファイルが無いときは理由。
+pub fn pick(
+    releases: &[Release],
+    current: &Version,
+    package: Package,
+) -> Result<(Version, Asset), String> {
+    let (release, version) =
+        newest(releases, current).ok_or_else(|| "新しい版が無い".to_string())?;
+    match asset(release, &version, package) {
+        Some(a) => Ok((version, a.clone())),
+        None => Err(format!(
+            "{} に {} が無い",
+            version.to_text(),
+            asset_name(&version, package)
+        )),
+    }
+}
+
+/// `https://ホスト/パス` をホストとパスに分ける。https でなければ `None`。
+pub fn https_parts(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let slash = rest.find('/')?;
+    let (host, path) = rest.split_at(slash);
+    (!host.is_empty()).then_some((host, path))
+}
+
+/// 2 つのパスが同じファイルを指すか（Windows のパスとして、大文字・小文字と `\\?\` の有無を問わない）。
+pub fn same_path(a: &str, b: &str) -> bool {
+    let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).to_lowercase();
+    plain(a) == plain(b)
+}
+
+/// zip 版の入れ替えで、新しい版のファイル 1 つの扱い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// 新しい版で上書きする（無ければ置く）。
+    Copy,
+    /// 動いている exe・読み込まれている DLL。今のものを改名してから新しい版を置く。
+    Swap,
+    /// 今のものを残す。
+    Keep,
+}
+
+/// zip 版の入れ替えで、新しい版のファイル `name` をどう扱うか。
+/// `existing` はフォルダにある今のファイルの中身、`bundled` は今の版に同梱した同じ名前の `.mayu` の中身。
+///
+/// - `yamy.ini` は触らない
+/// - `newmayu.exe`・`newmayu_hook.dll` は改名してから置く
+/// - `.mayu` は、同梱したものから変わっていなければ上書きする。書き換えたもの・利用者が置いたもの・
+///   消したものは残す。今の版に無かったものは置く
+/// - それ以外は上書きする
+pub fn placement(name: &str, existing: Option<&[u8]>, bundled: Option<&[u8]>) -> Placement {
+    let lower = name.to_ascii_lowercase();
+    if lower == "yamy.ini" {
+        return Placement::Keep;
+    }
+    if lower == "newmayu.exe" || lower == "newmayu_hook.dll" {
+        return Placement::Swap;
+    }
+    if !lower.ends_with(".mayu") {
+        return Placement::Copy;
+    }
+    match (existing, bundled) {
+        (None, None) => Placement::Copy,
+        (Some(e), Some(b)) if e == b => Placement::Copy,
+        _ => Placement::Keep,
+    }
+}
+
+/// 改名した古い exe・DLL の名前（`newmayu_hook.dll.<stamp>.old`）。
+pub fn leftover_name(name: &str, stamp: u64) -> String {
+    format!("{name}.{stamp}.old")
+}
+
+/// [`leftover_name`] で改名したファイルか。後の起動で消す。
+pub fn is_leftover(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["newmayu.exe.", "newmayu_hook.dll."].iter().any(|prefix| {
+        lower
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(".old"))
+            .is_some_and(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 /// 新しい版の通知を出すか。「2 度と出さない」で止めた版（`skipped`）より新しい版だけ出す。
@@ -476,5 +566,145 @@ mod tests {
         assert_eq!(parse_answer(""), None);
         assert_eq!(parse_answer("never:abc"), None);
         assert_eq!(parse_answer("other"), None);
+    }
+
+    fn release_with(tag: &str, names: &[&str]) -> Release {
+        Release {
+            tag: tag.to_string(),
+            assets: names.iter().map(|n| file(n, None)).collect(),
+        }
+    }
+
+    #[test]
+    fn pick_chooses_asset_of_newest_version() {
+        let list = [
+            release_with(
+                "v0.3.0",
+                &["newmayu-0.3.0-x64.msi", "newmayu-0.3.0-x64.zip"],
+            ),
+            release_with("v0.2.0", &["newmayu-0.2.0-x64.zip"]),
+        ];
+        let (version, asset) = pick(&list, &v("0.2.0"), Package::Zip).unwrap();
+        assert_eq!(version, v("0.3.0"));
+        assert_eq!(asset.name, "newmayu-0.3.0-x64.zip");
+    }
+
+    #[test]
+    fn pick_fails_without_newer_version() {
+        let list = [release_with("v0.2.0", &["newmayu-0.2.0-x64.zip"])];
+        assert_eq!(
+            pick(&list, &v("0.2.0"), Package::Zip),
+            Err("新しい版が無い".to_string())
+        );
+    }
+
+    #[test]
+    fn pick_fails_without_matching_asset() {
+        let list = [release_with("v0.3.0", &["newmayu-0.3.0-x64.zip"])];
+        assert_eq!(
+            pick(&list, &v("0.2.0"), Package::Msi),
+            Err("0.3.0 に newmayu-0.3.0-x64.msi が無い".to_string())
+        );
+    }
+
+    #[test]
+    fn https_parts_splits_host_and_path() {
+        assert_eq!(
+            https_parts("https://github.com/sway11466/newmayu/releases/download/v0.2.0/a.zip?x=1"),
+            Some((
+                "github.com",
+                "/sway11466/newmayu/releases/download/v0.2.0/a.zip?x=1"
+            ))
+        );
+    }
+
+    #[test]
+    fn https_parts_rejects_other_urls() {
+        assert_eq!(https_parts("http://github.com/a"), None);
+        assert_eq!(https_parts("https://github.com"), None);
+        assert_eq!(https_parts("https:///a"), None);
+    }
+
+    #[test]
+    fn placement_keeps_yamy_ini() {
+        assert_eq!(placement("yamy.ini", Some(b"x"), None), Placement::Keep);
+        assert_eq!(placement("yamy.ini", None, None), Placement::Keep);
+    }
+
+    #[test]
+    fn placement_swaps_exe_and_hook_dll() {
+        assert_eq!(placement("newmayu.exe", Some(b"x"), None), Placement::Swap);
+        assert_eq!(
+            placement("newmayu_hook.dll", Some(b"x"), None),
+            Placement::Swap
+        );
+    }
+
+    #[test]
+    fn placement_copies_other_files() {
+        assert_eq!(placement("help.html", Some(b"x"), None), Placement::Copy);
+        assert_eq!(placement("LICENSE", None, None), Placement::Copy);
+    }
+
+    #[test]
+    fn placement_replaces_bundled_mayu_only_when_unchanged() {
+        assert_eq!(
+            placement("109.mayu", Some(b"old"), Some(b"old")),
+            Placement::Copy
+        );
+        assert_eq!(
+            placement("109.mayu", Some(b"edited"), Some(b"old")),
+            Placement::Keep
+        );
+    }
+
+    #[test]
+    fn placement_keeps_mayu_placed_by_user() {
+        assert_eq!(placement("my.mayu", Some(b"mine"), None), Placement::Keep);
+    }
+
+    #[test]
+    fn placement_does_not_restore_deleted_bundled_mayu() {
+        assert_eq!(placement("dot.mayu", None, Some(b"old")), Placement::Keep);
+    }
+
+    #[test]
+    fn placement_copies_mayu_new_in_this_version() {
+        assert_eq!(placement("new.mayu", None, None), Placement::Copy);
+    }
+
+    #[test]
+    fn placement_ignores_case_of_name() {
+        assert_eq!(placement("YAMY.INI", Some(b"x"), None), Placement::Keep);
+        assert_eq!(placement("NewMayu.EXE", Some(b"x"), None), Placement::Swap);
+        assert_eq!(placement("My.MAYU", Some(b"mine"), None), Placement::Keep);
+    }
+
+    #[test]
+    fn leftover_name_is_recognized_as_leftover() {
+        assert_eq!(
+            leftover_name("newmayu_hook.dll", 1766212345),
+            "newmayu_hook.dll.1766212345.old"
+        );
+        assert!(is_leftover(&leftover_name("newmayu.exe", 1)));
+        assert!(is_leftover(&leftover_name("newmayu_hook.dll", 1)));
+    }
+
+    #[test]
+    fn is_leftover_rejects_other_old_files() {
+        assert!(!is_leftover("newmayu.exe"));
+        assert!(!is_leftover("newmayu.exe.old"));
+        assert!(!is_leftover("newmayu.exe.backup.old"));
+        assert!(!is_leftover("109.mayu.1.old"));
+    }
+
+    #[test]
+    fn same_path_ignores_case_and_long_prefix() {
+        assert!(same_path(
+            r"C:\Users\A\newmayu.exe",
+            r"c:\users\a\NEWMAYU.EXE"
+        ));
+        assert!(same_path(r"\\?\C:\a\newmayu.exe", r"C:\a\newmayu.exe"));
+        assert!(!same_path(r"C:\a\newmayu.exe", r"C:\b\newmayu.exe"));
     }
 }
