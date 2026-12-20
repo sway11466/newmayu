@@ -20,7 +20,7 @@ yamy と同じセット。
 | `yamy.exe`、`yamy64`、`yamy64.dll` | `newmayu.exe`、`newmayu_hook.dll` |
 | `yamy32`、`yamy32.dll`、`yamyd32` | 無し（32 ビット用は parking lot） |
 | .mayu 8 本（104・104on109・109・109on104・default・dot・emacsedit・workaround） | そのまま |
-| `yamy.ini` | そのまま |
+| `yamy.ini` | `yamy.ini.example`（起動したときに `yamy.ini` が無ければ、これを写して作る） |
 | `workaround.reg` | そのまま |
 | `readme.txt` | newmayu の readme と `LICENSE` |
 | `doc\README-ja.html` ほか（説明書） | `help.html`（newmayu の説明書） |
@@ -30,7 +30,7 @@ yamy と同じセット。
 - 入れ先：ユーザーごと（`%LOCALAPPDATA%\Programs\newmayu`）。管理者の権限は要らない。
 - 起動：スタートメニューのショートカットと、ログオン時の自動起動（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）を必ず登録する。アンインストールで消す。
 - 更新：動いている newmayu を終わらせてから入れ替え、入れ終わったら起動し直す。ほかのアプリに読み込まれたままのフック DLL は、Windows Installer の使用中ファイルの扱いに任せ、再起動は強制しない。
-- 設定：`yamy.ini` は exe と同じフォルダ。前の版から残っていれば上書きせず、アンインストールでも消さない。自分の `.mayu` はこのフォルダにコピーして使う。
+- 設定：`yamy.ini` は exe と同じフォルダ。配布物には入れないので、更新で上書きしない。0.2.0 までのインストーラーが入れた `yamy.ini` は、アンインストールでも消さない。自分の `.mayu` はこのフォルダにコピーして使う。
 
 ## 作り方
 

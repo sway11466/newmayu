@@ -8,8 +8,12 @@
 //! - `showSwapRows` = キーの割り当ての窓のショートカットの表に、キー入替の行も出すか（`0`・`1`。yamy に無い）
 //! - `checkUpdate` = 新しい版を自動で確認するか（`0`・`1`。無ければ `0`。yamy に無い）
 //! - `skipUpdate` = 新しい版の通知で「2 度と出さない」を押した版（`0.3.0`。yamy に無い）
+//! - `lastVersion` = 最後に起動した newmayu の版（`0.3.0`。更新した後の通知に使う。yamy に無い）
 //!
 //! `.mayu0` から順に読み、無い番号で止まる（yamy と同じ）。
+//!
+//! 配布物には `yamy.ini` を入れず、`yamy.ini.example` を入れる（更新で上書きしないため）。
+//! 起動したときに `yamy.ini` が無ければ、`yamy.ini.example` を写して作る（[`create_from_example`]）。
 
 use std::path::{Path, PathBuf};
 
@@ -252,6 +256,14 @@ impl Ini {
         self.write("skipUpdate", version)
     }
 
+    pub fn last_version(&self) -> Option<String> {
+        self.read("lastVersion")
+    }
+
+    pub fn set_last_version(&self, version: &str) -> bool {
+        self.write("lastVersion", version)
+    }
+
     /// 値。空の値は無いのと同じ（yamy と同じ）。
     fn read(&self, key: &str) -> Option<String> {
         let mut buf = vec![0u16; BUF_LEN];
@@ -308,9 +320,79 @@ pub fn exe_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{} のフォルダが分からない", exe.display()))
 }
 
+/// 配布物に入れる、`yamy.ini` の元。
+pub const EXAMPLE: &str = "yamy.ini.example";
+
+/// `dir` に `yamy.ini` が無ければ、`yamy.ini.example` を写して作る。作ったら `true`。
+/// `yamy.ini` があるとき・`yamy.ini.example` も無いときは何もしない。
+pub fn create_from_example(dir: &Path) -> Result<bool, String> {
+    let ini = dir.join("yamy.ini");
+    let example = dir.join(EXAMPLE);
+    if ini.exists() || !example.is_file() {
+        return Ok(false);
+    }
+    std::fs::copy(&example, &ini)
+        .map(|_| true)
+        .map_err(|e| format!("{} を作れない: {e}", ini.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// テストごとの空のフォルダ。
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("newmayu-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn create_from_example_copies_example_when_ini_is_missing() {
+        let dir = temp("example-copy");
+        std::fs::write(dir.join(EXAMPLE), "example").unwrap();
+        let made = create_from_example(&dir);
+        let text = std::fs::read_to_string(dir.join("yamy.ini")).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(made, Ok(true));
+        assert_eq!(text.as_deref(), Some("example"));
+    }
+
+    #[test]
+    fn create_from_example_keeps_existing_ini() {
+        let dir = temp("example-keep");
+        std::fs::write(dir.join(EXAMPLE), "example").unwrap();
+        std::fs::write(dir.join("yamy.ini"), "mine").unwrap();
+        let made = create_from_example(&dir);
+        let text = std::fs::read_to_string(dir.join("yamy.ini")).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(made, Ok(false));
+        assert_eq!(text.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn create_from_example_does_nothing_without_example() {
+        let dir = temp("example-none");
+        let made = create_from_example(&dir);
+        let exists = dir.join("yamy.ini").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(made, Ok(false));
+        assert!(!exists);
+    }
+
+    #[test]
+    fn last_version_keeps_written_version() {
+        let ini = Ini::at(
+            std::env::temp_dir().join(format!("newmayu-ini-last-{}.ini", std::process::id())),
+        );
+        let before = ini.last_version();
+        assert!(ini.set_last_version("0.3.0"));
+        let after = ini.last_version();
+        let _ = std::fs::remove_file(ini.path());
+        assert_eq!(before, None);
+        assert_eq!(after.as_deref(), Some("0.3.0"));
+    }
 
     #[test]
     fn entry_splits_name_path_and_symbols() {

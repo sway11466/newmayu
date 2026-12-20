@@ -5,6 +5,7 @@
 //! - 自動の確認（起動したときと、その後 24 時間ごと）と、新しい版の通知・押されたボタンの処理
 //! - 配り方の見分け（Windows Installer の記録）と、新しい版の添付ファイルを落としてハッシュ値を照合する
 //! - zip 版の入れ替え（tar.exe で展開して置く）と、入れ替えた後の再起動
+//! - インストーラー版の入れ替え（落とした MSI を msiexec で黙って入れる）
 //!
 //! どれを選ぶか・合うかの判断は [`crate::update`]。
 
@@ -12,6 +13,8 @@ use std::ffi::c_void;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use windows::Data::Json::{JsonArray, JsonObject, JsonValueType};
@@ -100,15 +103,15 @@ fn check_and_notify() {
 }
 
 /// 新しい版の通知で押されたものを処理する。`args` は通知から届いた文字列。
-pub fn answer(args: &str) {
+/// 「アップデート」なら入れ替えを別のスレッドで始め、そのスレッドを返す（[`start_update`]）。
+pub fn answer(args: &str) -> Option<JoinHandle<()>> {
     match update::parse_answer(args) {
         Some(Answer::Update(v)) => {
-            log!(
-                "通知: 「アップデート」{}（差し替えはまだ無い）",
-                v.to_text()
-            )
+            log!("通知: 「アップデート」{}", v.to_text());
+            return Some(start_update());
         }
         Some(Answer::Later) => log!("通知: 「今は不要」"),
+        Some(Answer::Dismiss) => {}
         Some(Answer::Never(v)) => match Ini::beside_exe() {
             Ok(ini) if ini.set_skip_update(&v.to_text()) => {
                 log!("通知: 「2 度と出さない」{}", v.to_text())
@@ -117,6 +120,57 @@ pub fn answer(args: &str) {
             Err(e) => log!("通知: {e}"),
         },
         None => log!("通知から知らない値が届いた: {args}"),
+    }
+    None
+}
+
+/// 入れ替えている最中。続けて押されても 2 つ目は始めない。
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+/// 新しい版への入れ替えを別のスレッドで始める（通知の「アップデート」・バージョン情報の「更新」）。
+/// うまくいけば newmayu は新しい版に替わる。失敗したら通知とログで知らせる。
+pub fn start_update() -> JoinHandle<()> {
+    std::thread::spawn(|| {
+        if UPDATING.swap(true, AtomicOrdering::SeqCst) {
+            return log!("更新: 入れ替えている最中");
+        }
+        let result = Version::parse(env!("CARGO_PKG_VERSION"))
+            .ok_or_else(|| "今の版の番号が読めない".to_string())
+            .and_then(|current| {
+                log!("更新: {} から新しい版に入れ替える", current.to_text());
+                update_and_restart(&current)
+            });
+        match result {
+            Ok(v) => log!("更新: {} に入れ替えた", v.to_text()),
+            Err(e) => {
+                log!("更新: 入れ替えられなかった: {e}");
+                if let Err(e) = toast::show(&update::failed_xml(&e), NOTICE_TAG) {
+                    log!("更新: {e}");
+                }
+            }
+        }
+        UPDATING.store(false, AtomicOrdering::SeqCst);
+    })
+}
+
+/// 起動したとき、前に起動した版より新しければ「更新しました」の通知を出し、今の版を `yamy.ini` に覚える。
+pub fn notify_if_updated() {
+    let Some(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+        return log!("更新: 今の版の番号が読めない");
+    };
+    let ini = match Ini::beside_exe() {
+        Ok(ini) => ini,
+        Err(e) => return log!("更新: {e}"),
+    };
+    let last = ini.last_version().and_then(|s| Version::parse(&s));
+    if update::just_updated(last.as_ref(), &current) {
+        match toast::show(&update::updated_xml(&current), NOTICE_TAG) {
+            Ok(()) => log!("更新: {} に更新したことを通知した", current.to_text()),
+            Err(e) => log!("更新: {e}"),
+        }
+    }
+    if last.as_ref() != Some(&current) && !ini.set_last_version(&current.to_text()) {
+        log!("更新: {} に書けない", ini.path().display());
     }
 }
 
@@ -271,7 +325,7 @@ include!(concat!(env!("OUT_DIR"), "/bundled_mayu.rs"));
 /// zip 版を新しい版に入れ替える。新しい版の zip を落として照合し、展開し、exe のフォルダに置く。
 /// 入れ替えた版を返す。再起動はしない（[`restart`]）。
 pub fn update_zip(current: &Version) -> Result<Version, String> {
-    let work = std::env::temp_dir().join("newmayu-update");
+    let work = work_dir();
     let _ = std::fs::remove_dir_all(&work);
     let result = prepare(current, Package::Zip, &work).and_then(|(version, zip)| {
         let new = extract(&zip, &work.join("new"), &version)?;
@@ -289,10 +343,10 @@ fn stamp() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Windows に入っている tar.exe。
-fn tar_exe() -> PathBuf {
+/// Windows に入っているコマンド（`System32` の `exe`）。
+fn system32(exe: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    Path::new(&root).join(r"System32\tar.exe")
+    Path::new(&root).join("System32").join(exe)
 }
 
 /// zip を `staging` に展開し（Windows の tar.exe）、中の `newmayu-<版>-x64` フォルダを返す。
@@ -303,7 +357,7 @@ fn extract(zip: &Path, staging: &Path, version: &Version) -> Result<PathBuf, Str
     let _ = std::fs::remove_dir_all(staging);
     std::fs::create_dir_all(staging)
         .map_err(|e| format!("{} を作れない: {e}", staging.display()))?;
-    let status = std::process::Command::new(tar_exe())
+    let status = std::process::Command::new(system32("tar.exe"))
         .arg("-x")
         .arg("-f")
         .arg(zip)
@@ -414,6 +468,47 @@ pub fn restart(args: &[String]) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("{} を起こせない: {e}", exe.display()))
+}
+
+/// 今の配り方で新しい版に入れ替え、新しい版を起こして今の newmayu を終わらせる。
+/// うまくいけば、この関数から戻る前に newmayu は終わる。戻ったら入れ替えられなかった理由。
+pub fn update_and_restart(current: &Version) -> Result<Version, String> {
+    match package() {
+        Package::Zip => update_zip_and_restart(current),
+        Package::Msi => update_msi(current),
+    }
+}
+
+/// 落とした MSI と msiexec のログを置くフォルダ。
+fn work_dir() -> PathBuf {
+    std::env::temp_dir().join("newmayu-update")
+}
+
+/// インストーラー版を新しい版に入れ替える。新しい版の MSI を落として照合し、msiexec で黙って入れる。
+/// 入れる途中でインストーラーが今の newmayu を終わらせ、入れ終えたら新しい版を起こす
+/// （`installer/main.wxs` の CloseApplication と LaunchNewmayu）。
+/// 戻るのは、msiexec が終わっても今の newmayu が終わらなかったときと、失敗したとき。
+pub fn update_msi(current: &Version) -> Result<Version, String> {
+    let work = work_dir();
+    let _ = std::fs::remove_dir_all(&work);
+    let (version, msi) = prepare(current, Package::Msi, &work)?;
+    let log = work.join("msiexec.log");
+    let status = std::process::Command::new(system32("msiexec.exe"))
+        .arg("/i")
+        .arg(&msi)
+        .arg("/qn")
+        .arg("/l*v")
+        .arg(&log)
+        .status()
+        .map_err(|e| format!("msiexec を起こせない: {e}"))?;
+    match status.code() {
+        Some(code) if update::msiexec_succeeded(code) => Ok(version),
+        _ => Err(format!(
+            "{} を入れられない（msiexec {status}）。ログ: {}",
+            msi.display(),
+            log.display()
+        )),
+    }
 }
 
 /// 入れ替えの後の再起動に要るもの（[`set_restart`]）。
@@ -809,7 +904,7 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         write(&src, "help.html", "help");
         let zip = root.join("newmayu-9.9.9-x64.zip");
-        let made = std::process::Command::new(tar_exe())
+        let made = std::process::Command::new(system32("tar.exe"))
             .args(["-a", "-c", "-f"])
             .arg(&zip)
             .arg("-C")

@@ -7,6 +7,7 @@
 //! yamy に無いもの：新しい版の確認（[`crate::update`]）。
 //! - 「更新を自動で確認する」のオン／オフを `yamy.ini` の `checkUpdate` に覚える
 //! - 「更新を確認」で別のスレッドから調べ、結果をボタンの右に出す。新しい版があれば「更新」を出す
+//! - 「更新」で新しい版に入れ替える（[`crate::update_os::start_update`]）
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -330,6 +331,15 @@ unsafe extern "system" fn version_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             IDC_BUTTON_CHECK_UPDATE => {
                 start_check(dlg);
+                1
+            }
+            IDC_BUTTON_UPDATE => {
+                // 失敗したときは通知とログで知らせる（update_os::start_update）
+                if let Some(status) = item(dlg, IDC_STATIC_UPDATE) {
+                    set_text(status, "更新しています…");
+                }
+                show_item(dlg, IDC_BUTTON_UPDATE, false);
+                update_os::start_update();
                 1
             }
             IDC_BUTTON_DOWNLOAD => {

@@ -262,6 +262,12 @@ pub fn is_leftover(name: &str) -> bool {
     })
 }
 
+/// msiexec の終わりのコードが、入れ終えたことを示すか。
+/// 3010・1641 は入れ終えたうえで再起動を求めるもの（使用中のフック DLL があると出る）。
+pub fn msiexec_succeeded(code: i32) -> bool {
+    matches!(code, 0 | 3010 | 1641)
+}
+
 /// 新しい版の通知を出すか。「2 度と出さない」で止めた版（`skipped`）より新しい版だけ出す。
 pub fn should_notify(found: &Version, skipped: Option<&Version>) -> bool {
     skipped.is_none_or(|s| found > s)
@@ -276,6 +282,39 @@ pub enum Answer {
     Later,
     /// 「2 度と出さない」。この版を記録する。
     Never(Version),
+    /// 更新した・更新できなかったの通知の本文。何もしない。
+    Dismiss,
+}
+
+/// 新しい版に更新した直後か。前に起動した版（`last`）より今の版が新しければ更新した直後。
+/// 前に起動した版が分からなければ（初めての起動）、更新した直後とはしない。
+pub fn just_updated(last: Option<&Version>, current: &Version) -> bool {
+    last.is_some_and(|l| current > l)
+}
+
+/// 更新した後の通知の中身。
+pub fn updated_xml(current: &Version) -> String {
+    format!(
+        r#"<toast launch="dismiss">
+  <visual><binding template="ToastGeneric">
+    <text>newmayu {} に更新しました</text>
+  </binding></visual>
+</toast>"#,
+        escape(&current.to_text())
+    )
+}
+
+/// 更新できなかったときの通知の中身。`reason` は理由。
+pub fn failed_xml(reason: &str) -> String {
+    format!(
+        r#"<toast launch="dismiss">
+  <visual><binding template="ToastGeneric">
+    <text>newmayu を更新できませんでした</text>
+    <text>{}</text>
+  </binding></visual>
+</toast>"#,
+        escape(reason)
+    )
 }
 
 /// 新しい版の通知の中身（Windows の通知の XML）。押されたものは [`parse_answer`] で読む。
@@ -305,8 +344,10 @@ fn escape(text: &str) -> String {
 
 /// 通知から届いた文字列（ボタンの `arguments`）を読む。知らないものは `None`。
 pub fn parse_answer(args: &str) -> Option<Answer> {
-    if args == "later" {
-        return Some(Answer::Later);
+    match args {
+        "later" => return Some(Answer::Later),
+        "dismiss" => return Some(Answer::Dismiss),
+        _ => {}
     }
     let (kind, version) = args.split_once(':')?;
     let version = Version::parse(version)?;
@@ -562,6 +603,30 @@ mod tests {
     }
 
     #[test]
+    fn just_updated_when_newer_than_last_run() {
+        assert!(just_updated(Some(&v("0.2.0")), &v("0.3.0")));
+        assert!(!just_updated(Some(&v("0.3.0")), &v("0.3.0")));
+        assert!(!just_updated(Some(&v("0.4.0")), &v("0.3.0")));
+        assert!(!just_updated(None, &v("0.3.0")));
+    }
+
+    #[test]
+    fn updated_notice_tells_version_and_body_does_nothing() {
+        let xml = updated_xml(&v("0.3.0"));
+        assert!(xml.contains("newmayu 0.3.0 に更新しました"));
+        assert!(xml.contains(r#"<toast launch="dismiss""#));
+        assert_eq!(parse_answer("dismiss"), Some(Answer::Dismiss));
+    }
+
+    #[test]
+    fn failed_notice_tells_escaped_reason() {
+        let xml = failed_xml("a<b");
+        assert!(xml.contains("newmayu を更新できませんでした"));
+        assert!(xml.contains("a&lt;b"));
+        assert!(xml.contains(r#"<toast launch="dismiss""#));
+    }
+
+    #[test]
     fn unknown_answer_is_none() {
         assert_eq!(parse_answer(""), None);
         assert_eq!(parse_answer("never:abc"), None);
@@ -623,6 +688,15 @@ mod tests {
         assert_eq!(https_parts("http://github.com/a"), None);
         assert_eq!(https_parts("https://github.com"), None);
         assert_eq!(https_parts("https:///a"), None);
+    }
+
+    #[test]
+    fn msiexec_success_includes_reboot_required() {
+        assert!(msiexec_succeeded(0));
+        assert!(msiexec_succeeded(3010));
+        assert!(msiexec_succeeded(1641));
+        assert!(!msiexec_succeeded(1603));
+        assert!(!msiexec_succeeded(1625));
     }
 
     #[test]

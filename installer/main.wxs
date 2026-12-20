@@ -61,10 +61,9 @@
       <Component><File Source="installer\files\readme.txt" /></Component>
       <Component><File Source="installer\files\help.html" /></Component>
       <Component><File Source="LICENSE" /></Component>
-      <!-- 設定の一覧は利用者が書き換える。残っていれば上書きせず、アンインストールでも消さない -->
-      <Component NeverOverwrite="yes" Permanent="yes">
-        <File Source="installer\files\yamy.ini" />
-      </Component>
+      <!-- 設定の一覧（yamy.ini）は入れない。newmayu が起動したときに、無ければこれを写して作る。
+           前の版が入れた yamy.ini は Permanent で入れたので、入れ替え・アンインストールでも残る -->
+      <Component><File Source="installer\files\yamy.ini.example" /></Component>
       <!-- ログオン時に起動する -->
       <Component>
         <RegistryValue Root="HKMU"

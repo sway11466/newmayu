@@ -15,13 +15,15 @@
 //!
 //! `newmayu --toast -Embedding` は、newmayu が動いていないときに通知のボタンが押され、
 //! Windows が起こしたとき（[`newmayu::toast`]）。押されたものを処理して終わる。常駐は始めない。
+//! 「アップデート」なら、入れ替えて新しい版を起こす。
 //!
 //! `--updated <pid>` は、zip 版の入れ替えの後に古い newmayu が新しい版を起こすときに付ける
 //! （[`newmayu::update_os::restart`]）。そのプロセスが終わるのを待ってから始める。
-//! 起動したときに、入れ替えで改名した古い exe・DLL を消す。
+//! 起動したときに、入れ替えで改名した古い exe・DLL を消す。`yamy.ini` が無ければ
+//! `yamy.ini.example` を写して作る。
 //!
 //! 常駐中は、起動したときと、その後 24 時間ごとに新しい版を確認する（`yamy.ini` でオンのとき。
-//! [`newmayu::update_os::watch`]）。
+//! [`newmayu::update_os::watch`]）。前に起動した版より新しければ「更新しました」の通知を出す。
 //!
 //! `--test-input <印>`（16 進。例 `0x6e6d`）はテスト入力モード。`dwExtraInfo` がその印の
 //! 注入入力（`SendInput` されたもの）を物理入力として扱う。印の無い注入入力は今までどおり
@@ -755,6 +757,15 @@ fn engine_thread(config: Config, rx: Receiver<Event>, sync_share: SyncShare, hel
     }
 }
 
+/// `yamy.ini` が無ければ、`yamy.ini.example` を写して作る（[`setting::create_from_example`]）。
+fn create_ini(dir: &Path) {
+    match setting::create_from_example(dir) {
+        Ok(true) => log!("{} を写して yamy.ini を作った", setting::EXAMPLE),
+        Ok(false) => {}
+        Err(e) => log!("{e}"),
+    }
+}
+
 /// 起動できないときの終わり方。ログに書き、メッセージボックスにも出す
 /// （常駐物なので、ログだけだと「何も起きない」に見える）。
 fn fatal(msg: &str) -> ExitCode {
@@ -781,16 +792,24 @@ fn toast_activated() -> ExitCode {
     if let Err(e) = log::init(None) {
         return fatal(&e);
     }
+    if let Ok(dir) = setting::exe_dir() {
+        create_ini(&dir);
+    }
     let (tx, rx) = channel();
+    // 動いていないときに「アップデート」が押されたら、入れ替えて新しい版を起こす（終わらせるものは無い）
+    update_os::set_restart(vec![], Box::new(|| {}));
     let server = match toast::serve(Box::new(move |args| {
-        update_os::answer(args);
-        let _ = tx.send(());
+        let _ = tx.send(update_os::answer(args));
     })) {
         Ok(s) => s,
         Err(e) => return fatal(&e),
     };
-    if rx.recv_timeout(ACTIVATION_WAIT).is_err() {
-        log!("通知のボタンから起こされたが、{ACTIVATION_WAIT:?} 待っても届かなかった");
+    match rx.recv_timeout(ACTIVATION_WAIT) {
+        Ok(Some(update)) => {
+            let _ = update.join();
+        }
+        Ok(None) => {}
+        Err(_) => log!("通知のボタンから起こされたが、{ACTIVATION_WAIT:?} 待っても届かなかった"),
     }
     drop(server);
     ExitCode::SUCCESS
@@ -816,6 +835,7 @@ fn main() -> ExitCode {
     }
     if let Ok(dir) = setting::exe_dir() {
         update_os::remove_leftovers(&dir);
+        create_ini(&dir);
     }
     // SAFETY: 引数なし。
     UI_THREAD.store(
@@ -978,11 +998,15 @@ fn main() -> ExitCode {
     log!("フック設置。トレイのメニューから再読込・一時停止・終了できる。");
 
     // 通知のボタンを受け取る。COM の MTA にするので、窓のスレッドとは別のスレッドで受け取り続ける
-    thread::spawn(|| match toast::serve(Box::new(update_os::answer)) {
-        Ok(_server) => loop {
-            thread::park();
-        },
-        Err(e) => log!("{e}"),
+    thread::spawn(|| {
+        match toast::serve(Box::new(|args| {
+            update_os::answer(args);
+        })) {
+            Ok(_server) => loop {
+                thread::park();
+            },
+            Err(e) => log!("{e}"),
+        }
     });
     let ui_thread = UI_THREAD.load(Ordering::Relaxed);
     update_os::set_restart(
@@ -993,6 +1017,7 @@ fn main() -> ExitCode {
             let _ = unsafe { PostThreadMessageW(ui_thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
         }),
     );
+    update_os::notify_if_updated();
     update_os::watch();
 
     let mut msg = MSG::default();

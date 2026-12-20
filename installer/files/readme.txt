@@ -8,7 +8,8 @@ mayu / yamy の設定ファイル（.mayu）をそのまま使えます。
 
   newmayu.exe       本体
   newmayu_hook.dll  フック DLL（各アプリの IME・フォーカスの変化を本体へ知らせる）
-  yamy.ini          設定の一覧（どの .mayu をどのシンボルで読むか）
+  yamy.ini.example  設定の一覧（yamy.ini）の元。起動したときに yamy.ini が無ければ、
+                    これを写して作る
   *.mayu            yamy に同梱されていた設定ファイル
   workaround.reg    yamy に同梱されていた、NLS キーを別のキーに置き換えるレジストリ
   help.html         説明書（トレイのメニューの「ヘルプ」で開く）
