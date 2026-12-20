@@ -10,8 +10,13 @@ embed-resource = "3"
 encoding_rs = "0.8"
 newmayu-ipc = { path = "../ipc" }
 regex = "1"
+windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "Data_Json",
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_UI_Notifications",
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",
     "Win32_UI_WindowsAndMessaging",

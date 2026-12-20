@@ -13,6 +13,12 @@
 //!
 //! `--test-mayu` はテスト用。`yamy.ini` を見ずにその `.mayu` を読む。
 //!
+//! `newmayu --toast -Embedding` は、newmayu が動いていないときに通知のボタンが押され、
+//! Windows が起こしたとき（[`newmayu::toast`]）。押されたものを処理して終わる。常駐は始めない。
+//!
+//! 常駐中は、起動したときと、その後 24 時間ごとに新しい版を確認する（`yamy.ini` でオンのとき。
+//! [`newmayu::update_os::watch`]）。
+//!
 //! `--test-input <印>`（16 進。例 `0x6e6d`）はテスト入力モード。`dwExtraInfo` がその印の
 //! 注入入力（`SendInput` されたもの）を物理入力として扱う。印の無い注入入力は今までどおり
 //! 素通し。テスト用の実行ファイル（`crates/newmayu/src/bin/selftest.rs`）が使う。
@@ -71,8 +77,10 @@ use newmayu::notify::{HookDll, Mailslot, SyncShare};
 use newmayu::platform;
 use newmayu::setting::{self, Ini, Lookup};
 use newmayu::setting_dialog;
+use newmayu::toast;
 use newmayu::touchpad;
 use newmayu::ui::{self, Command, Tray};
+use newmayu::update_os;
 use newmayu::version_dialog;
 use newmayu::window::{self, WindowOps};
 use newmayu::{log, log_detail};
@@ -85,6 +93,8 @@ use newmayu_ipc::{
 const QUIT_WAIT: Duration = Duration::from_secs(2);
 /// `&Sync` で同期キーの通知を待つ上限（yamy と同じ 5 秒）。
 const SYNC_WAIT: Duration = Duration::from_secs(5);
+/// 通知のボタンから起こされたとき、押されたものが届くのを待つ上限。
+const ACTIVATION_WAIT: Duration = Duration::from_secs(30);
 
 /// エンジンスレッドに届くもの。
 enum Event {
@@ -727,8 +737,37 @@ fn fatal(msg: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// 通知のボタンから Windows に起こされたか（`--toast -Embedding`）。
+fn is_toast_activation(args: &[String]) -> bool {
+    args == [toast::ACTIVATED_ARG, "-Embedding"]
+}
+
+/// 通知のボタンから起こされたとき。押されたものを受け取って処理し、終わる。
+fn toast_activated() -> ExitCode {
+    if let Err(e) = log::init(None) {
+        return fatal(&e);
+    }
+    let (tx, rx) = channel();
+    let server = match toast::serve(Box::new(move |args| {
+        update_os::answer(args);
+        let _ = tx.send(());
+    })) {
+        Ok(s) => s,
+        Err(e) => return fatal(&e),
+    };
+    if rx.recv_timeout(ACTIVATION_WAIT).is_err() {
+        log!("通知のボタンから起こされたが、{ACTIVATION_WAIT:?} 待っても届かなかった");
+    }
+    drop(server);
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if is_toast_activation(&raw) {
+        return toast_activated();
+    }
+    let args = match parse_args(raw) {
         Ok(a) => a,
         Err(e) => return fatal(&e),
     };
@@ -895,6 +934,15 @@ fn main() -> ExitCode {
     };
     log!("フック設置。トレイのメニューから再読込・一時停止・終了できる。");
 
+    // 通知のボタンを受け取る。COM の MTA にするので、窓のスレッドとは別のスレッドで受け取り続ける
+    thread::spawn(|| match toast::serve(Box::new(update_os::answer)) {
+        Ok(_server) => loop {
+            thread::park();
+        },
+        Err(e) => log!("{e}"),
+    });
+    update_os::watch();
+
     let mut msg = MSG::default();
     // SAFETY: msg は有効な MSG。
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -953,6 +1001,22 @@ mod tests {
             test_mark: None,
             test_mayu: None,
         }
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn toast_activation_is_exact_args() {
+        assert!(is_toast_activation(&strings(&["--toast", "-Embedding"])));
+        assert!(!is_toast_activation(&strings(&["--toast"])));
+        assert!(!is_toast_activation(&strings(&[])));
+        assert!(!is_toast_activation(&strings(&[
+            "-Dfoo",
+            "--toast",
+            "-Embedding"
+        ])));
     }
 
     #[test]

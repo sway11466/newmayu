@@ -7,6 +7,7 @@
 //! - `keyboardLayout` = キーの割り当ての窓で選んだキーボードの種類（yamy に無い）
 //! - `showSwapRows` = キーの割り当ての窓のショートカットの表に、キー入替の行も出すか（`0`・`1`。yamy に無い）
 //! - `checkUpdate` = 新しい版を自動で確認するか（`0`・`1`。無ければ `0`。yamy に無い）
+//! - `skipUpdate` = 新しい版の通知で「2 度と出さない」を押した版（`0.3.0`。yamy に無い）
 //!
 //! `.mayu0` から順に読み、無い番号で止まる（yamy と同じ）。
 
@@ -242,6 +243,15 @@ impl Ini {
         self.write("checkUpdate", if on { "1" } else { "0" })
     }
 
+    /// 新しい版の通知で「2 度と出さない」を押した版（yamy に無い）。
+    pub fn skip_update(&self) -> Option<String> {
+        self.read("skipUpdate")
+    }
+
+    pub fn set_skip_update(&self, version: &str) -> bool {
+        self.write("skipUpdate", version)
+    }
+
     /// 値。空の値は無いのと同じ（yamy と同じ）。
     fn read(&self, key: &str) -> Option<String> {
         let mut buf = vec![0u16; BUF_LEN];
@@ -368,6 +378,19 @@ mod tests {
         let _ = std::fs::remove_file(ini.path());
         assert!(on);
         assert!(!off);
+    }
+
+    #[test]
+    fn skip_update_keeps_written_version() {
+        let ini = Ini::at(
+            std::env::temp_dir().join(format!("newmayu-ini-skip-{}.ini", std::process::id())),
+        );
+        let before = ini.skip_update();
+        assert!(ini.set_skip_update("0.3.0"));
+        let after = ini.skip_update();
+        let _ = std::fs::remove_file(ini.path());
+        assert_eq!(before, None);
+        assert_eq!(after.as_deref(), Some("0.3.0"));
     }
 
     #[test]

@@ -2,19 +2,21 @@
 //!
 //! - GitHub のリリースの一覧を WinHTTP で取ってきて、JSON を Windows.Data.Json で読む
 //! - 落としたファイルの SHA-256 を BCrypt で計算する
+//! - 自動の確認（起動したときと、その後 24 時間ごと）と、新しい版の通知・押されたボタンの処理
 //!
 //! どれを選ぶか・合うかの判断は [`crate::update`]。
 
 use std::ffi::c_void;
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use windows::Data::Json::{JsonArray, JsonObject, JsonValueType};
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest,
 };
 use windows::Win32::Security::Cryptography::{
     BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
@@ -22,16 +24,94 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::update::{Asset, Release};
+use crate::log;
+use crate::setting::Ini;
+use crate::toast;
+use crate::update::{self, Answer, Asset, Check, Release, Version};
 
 /// リリースの一覧を取る先（GitHub の REST API）。
 const RELEASES_HOST: &str = "api.github.com";
 const RELEASES_PATH: &str = "/repos/sway11466/newmayu/releases";
 
+/// 自動の確認の間隔。
+const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// 自動の確認の時刻が来たかを見る間隔。眠っていた間も数えるため、時計を見直す。
+const WATCH_TICK: Duration = Duration::from_secs(10 * 60);
+/// 新しい版の通知の印。残っている通知を、次の通知で置き換える。
+const NOTICE_TAG: &str = "update";
+
+/// 自動の確認を始める。起動したときと、その後 24 時間ごとに、`yamy.ini` でオンなら確認し、
+/// 新しい版があれば通知を出す。失敗はログだけ。
+pub fn watch() {
+    std::thread::spawn(|| {
+        let mut next = SystemTime::now();
+        loop {
+            let now = SystemTime::now();
+            if now >= next {
+                next = now + CHECK_INTERVAL;
+                check_and_notify();
+            }
+            std::thread::sleep(WATCH_TICK);
+        }
+    });
+}
+
+fn check_and_notify() {
+    let ini = match Ini::beside_exe() {
+        Ok(ini) => ini,
+        Err(e) => return log!("自動の確認: {e}"),
+    };
+    if !ini.check_update() {
+        return;
+    }
+    let Some(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+        return log!("自動の確認: 今の版の番号が読めない");
+    };
+    match update::check(fetch_releases(), &current) {
+        Check::Newer(found) => {
+            let skipped = ini.skip_update().and_then(|s| Version::parse(&s));
+            if !update::should_notify(&found, skipped.as_ref()) {
+                return log!(
+                    "自動の確認: 新しい版 {} は「2 度と出さない」にした版",
+                    found.to_text()
+                );
+            }
+            match toast::show(&update::notice_xml(&found), NOTICE_TAG) {
+                Ok(()) => log!("自動の確認: 新しい版 {} を通知した", found.to_text()),
+                Err(e) => log!("自動の確認: {e}"),
+            }
+        }
+        Check::Latest => log!("自動の確認: 最新の版"),
+        Check::Failed(reason) => log!("自動の確認: 確認できなかった: {reason}"),
+    }
+}
+
+/// 新しい版の通知で押されたものを処理する。`args` は通知から届いた文字列。
+pub fn answer(args: &str) {
+    match update::parse_answer(args) {
+        Some(Answer::Update(v)) => {
+            log!(
+                "通知: 「アップデート」{}（差し替えはまだ無い）",
+                v.to_text()
+            )
+        }
+        Some(Answer::Later) => log!("通知: 「今は不要」"),
+        Some(Answer::Never(v)) => match Ini::beside_exe() {
+            Ok(ini) if ini.set_skip_update(&v.to_text()) => {
+                log!("通知: 「2 度と出さない」{}", v.to_text())
+            }
+            Ok(ini) => log!("通知: {} に書けない", ini.path().display()),
+            Err(e) => log!("通知: {e}"),
+        },
+        None => log!("通知から知らない値が届いた: {args}"),
+    }
+}
+
 /// newmayu のリリースの一覧（新しい順に 1 ページ分）を GitHub から取ってくる。
 pub fn fetch_releases() -> Result<Vec<Release>, String> {
     let body = https_get(RELEASES_HOST, RELEASES_PATH)?;
-    let text = String::from_utf8(body).map_err(|e| format!("リリースの一覧が UTF-8 でない: {e}"))?;
+    let text =
+        String::from_utf8(body).map_err(|e| format!("リリースの一覧が UTF-8 でない: {e}"))?;
     parse_releases(&text)
 }
 
@@ -44,7 +124,9 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
             let release = list.GetObjectAt(i)?;
             let assets = release.GetNamedArray(&HSTRING::from("assets"))?;
             Ok(Release {
-                tag: release.GetNamedString(&HSTRING::from("tag_name"))?.to_string(),
+                tag: release
+                    .GetNamedString(&HSTRING::from("tag_name"))?
+                    .to_string(),
                 assets: (0..assets.Size()?)
                     .map(|j| read_asset(&assets.GetObjectAt(j)?))
                     .collect::<windows::core::Result<_>>()?,
@@ -68,7 +150,9 @@ fn read_asset(asset: &JsonObject) -> windows::core::Result<Asset> {
     };
     Ok(Asset {
         name: asset.GetNamedString(&HSTRING::from("name"))?.to_string(),
-        url: asset.GetNamedString(&HSTRING::from("browser_download_url"))?.to_string(),
+        url: asset
+            .GetNamedString(&HSTRING::from("browser_download_url"))?
+            .to_string(),
         digest,
     })
 }
@@ -97,11 +181,22 @@ fn https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
     let agent = HSTRING::from(format!("newmayu/{}", env!("CARGO_PKG_VERSION")));
     unsafe {
         let session = Internet::new(
-            WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0),
+            WinHttpOpen(
+                &agent,
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ),
             "WinHttpOpen",
         )?;
         let connect = Internet::new(
-            WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0),
+            WinHttpConnect(
+                session.0,
+                &HSTRING::from(host),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                0,
+            ),
             "WinHttpConnect",
         )?;
         let request = Internet::new(
@@ -116,7 +211,9 @@ fn https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
             ),
             "WinHttpOpenRequest",
         )?;
-        let headers: Vec<u16> = "Accept: application/vnd.github+json".encode_utf16().collect();
+        let headers: Vec<u16> = "Accept: application/vnd.github+json"
+            .encode_utf16()
+            .collect();
         WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
             .map_err(|e| format!("{host} に送れない: {e}"))?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())
@@ -141,8 +238,13 @@ fn https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
         let mut buf = [0u8; 8192];
         loop {
             let mut read = 0u32;
-            WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read)
-                .map_err(|e| format!("{host} からの本文が読めない: {e}"))?;
+            WinHttpReadData(
+                request.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read,
+            )
+            .map_err(|e| format!("{host} からの本文が読めない: {e}"))?;
             if read == 0 {
                 break;
             }

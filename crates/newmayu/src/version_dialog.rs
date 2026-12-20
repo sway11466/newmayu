@@ -11,13 +11,13 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, ICON_BIG, ICON_SMALL, IDI_APPLICATION, LoadIconW, MINMAXINFO, SW_HIDE, SW_SHOW,
-    PostMessageW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_GETMINMAXINFO, WM_INITDIALOG, WM_NCDESTROY, WM_SETICON, WM_SIZE,
+    DestroyWindow, ICON_BIG, ICON_SMALL, IDI_APPLICATION, LoadIconW, MINMAXINFO, PostMessageW,
+    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow, ShowWindow, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_GETMINMAXINFO, WM_INITDIALOG, WM_NCDESTROY, WM_SETICON, WM_SIZE,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -322,7 +322,8 @@ unsafe extern "system" fn version_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM
                 1
             }
             IDC_CHECK_AUTO_UPDATE => {
-                if let (Some(chk), Ok(ini)) = (item(dlg, IDC_CHECK_AUTO_UPDATE), Ini::beside_exe()) {
+                if let (Some(chk), Ok(ini)) = (item(dlg, IDC_CHECK_AUTO_UPDATE), Ini::beside_exe())
+                {
                     ini.set_check_update(send(chk, BM_GETCHECK, 0, 0) == 1);
                 }
                 1

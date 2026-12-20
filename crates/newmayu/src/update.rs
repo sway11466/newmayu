@@ -161,11 +161,70 @@ pub fn asset<'a>(release: &'a Release, version: &Version, package: Package) -> O
 /// 添付ファイルのハッシュ値と、落としたファイルから計算した SHA-256 が合うか。
 /// ハッシュ値が出ていない・SHA-256 でないときは合わないとする。
 pub fn digest_matches(asset: &Asset, sha256: &[u8; 32]) -> bool {
-    let Some(hex) = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) else {
+    let Some(hex) = asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+    else {
         return false;
     };
     let computed: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
     hex.eq_ignore_ascii_case(&computed)
+}
+
+/// 新しい版の通知を出すか。「2 度と出さない」で止めた版（`skipped`）より新しい版だけ出す。
+pub fn should_notify(found: &Version, skipped: Option<&Version>) -> bool {
+    skipped.is_none_or(|s| found > s)
+}
+
+/// 新しい版の通知で押されたもの。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// 「アップデート」。
+    Update(Version),
+    /// 「今は不要」と、通知の本文。
+    Later,
+    /// 「2 度と出さない」。この版を記録する。
+    Never(Version),
+}
+
+/// 新しい版の通知の中身（Windows の通知の XML）。押されたものは [`parse_answer`] で読む。
+pub fn notice_xml(found: &Version) -> String {
+    let v = escape(&found.to_text());
+    format!(
+        r#"<toast launch="later">
+  <visual><binding template="ToastGeneric">
+    <text>newmayu {v} があります</text>
+  </binding></visual>
+  <actions>
+    <action content="アップデート" arguments="update:{v}" activationType="foreground"/>
+    <action content="今は不要" arguments="later" activationType="foreground"/>
+    <action content="2 度と出さない" arguments="never:{v}" activationType="foreground"/>
+  </actions>
+</toast>"#
+    )
+}
+
+/// XML の本文・属性の値に入れられるようにする。
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// 通知から届いた文字列（ボタンの `arguments`）を読む。知らないものは `None`。
+pub fn parse_answer(args: &str) -> Option<Answer> {
+    if args == "later" {
+        return Some(Answer::Later);
+    }
+    let (kind, version) = args.split_once(':')?;
+    let version = Version::parse(version)?;
+    match kind {
+        "update" => Some(Answer::Update(version)),
+        "never" => Some(Answer::Never(version)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -177,7 +236,10 @@ mod tests {
     }
 
     fn release(tag: &str) -> Release {
-        Release { tag: tag.to_string(), assets: vec![] }
+        Release {
+            tag: tag.to_string(),
+            assets: vec![],
+        }
     }
 
     fn file(name: &str, digest: Option<&str>) -> Asset {
@@ -269,21 +331,36 @@ mod tests {
     #[test]
     fn check_passes_fetch_failure() {
         let releases = Err("つながらない".to_string());
-        assert_eq!(check(releases, &v("0.2.0")), Check::Failed("つながらない".to_string()));
+        assert_eq!(
+            check(releases, &v("0.2.0")),
+            Check::Failed("つながらない".to_string())
+        );
     }
 
     #[test]
     fn asset_picks_msi_for_installer() {
         let mut r = release("v0.3.0");
-        r.assets = vec![file("newmayu-0.3.0-x64.zip", None), file("newmayu-0.3.0-x64.msi", None)];
-        assert_eq!(asset(&r, &v("0.3.0"), Package::Msi).unwrap().name, "newmayu-0.3.0-x64.msi");
+        r.assets = vec![
+            file("newmayu-0.3.0-x64.zip", None),
+            file("newmayu-0.3.0-x64.msi", None),
+        ];
+        assert_eq!(
+            asset(&r, &v("0.3.0"), Package::Msi).unwrap().name,
+            "newmayu-0.3.0-x64.msi"
+        );
     }
 
     #[test]
     fn asset_picks_zip_for_zip() {
         let mut r = release("v0.3.0");
-        r.assets = vec![file("newmayu-0.3.0-x64.msi", None), file("newmayu-0.3.0-x64.zip", None)];
-        assert_eq!(asset(&r, &v("0.3.0"), Package::Zip).unwrap().name, "newmayu-0.3.0-x64.zip");
+        r.assets = vec![
+            file("newmayu-0.3.0-x64.msi", None),
+            file("newmayu-0.3.0-x64.zip", None),
+        ];
+        assert_eq!(
+            asset(&r, &v("0.3.0"), Package::Zip).unwrap().name,
+            "newmayu-0.3.0-x64.zip"
+        );
     }
 
     #[test]
@@ -338,5 +415,66 @@ mod tests {
             Some("sha512:2428521f916dd3f7bfbebf17864d8574072543b22dde3df15cc2bb5d2256dcf5"),
         );
         assert!(!digest_matches(&a, &SHA));
+    }
+
+    #[test]
+    fn notify_when_nothing_skipped() {
+        assert!(should_notify(&v("0.3.0"), None));
+    }
+
+    #[test]
+    fn no_notify_for_skipped_version() {
+        assert!(!should_notify(&v("0.3.0"), Some(&v("0.3.0"))));
+    }
+
+    #[test]
+    fn no_notify_for_older_than_skipped() {
+        assert!(!should_notify(&v("0.3.0"), Some(&v("0.4.0"))));
+    }
+
+    #[test]
+    fn notify_for_newer_than_skipped() {
+        assert!(should_notify(&v("0.4.0"), Some(&v("0.3.0"))));
+    }
+
+    #[test]
+    fn notice_has_version_and_three_buttons() {
+        let xml = notice_xml(&v("0.3.0"));
+        assert!(xml.contains("<text>newmayu 0.3.0 があります</text>"));
+        assert!(xml.contains(r#"<action content="アップデート" arguments="update:0.3.0""#));
+        assert!(xml.contains(r#"<action content="今は不要" arguments="later""#));
+        assert!(xml.contains(r#"<action content="2 度と出さない" arguments="never:0.3.0""#));
+    }
+
+    #[test]
+    fn notice_escapes_version() {
+        let xml = notice_xml(&v("0.3.0-a<b"));
+        assert!(xml.contains("0.3.0-a&lt;b"));
+        assert!(!xml.contains("a<b"));
+    }
+
+    #[test]
+    fn answers_of_notice_are_read_back() {
+        let xml = notice_xml(&v("0.3.0"));
+        for (args, answer) in [
+            ("update:0.3.0", Answer::Update(v("0.3.0"))),
+            ("later", Answer::Later),
+            ("never:0.3.0", Answer::Never(v("0.3.0"))),
+        ] {
+            assert!(xml.contains(&format!(r#"arguments="{args}""#)), "{args}");
+            assert_eq!(parse_answer(args), Some(answer));
+        }
+    }
+
+    #[test]
+    fn body_of_notice_is_later() {
+        assert!(notice_xml(&v("0.3.0")).contains(r#"<toast launch="later""#));
+    }
+
+    #[test]
+    fn unknown_answer_is_none() {
+        assert_eq!(parse_answer(""), None);
+        assert_eq!(parse_answer("never:abc"), None);
+        assert_eq!(parse_answer("other"), None);
     }
 }

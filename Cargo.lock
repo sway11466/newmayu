@@ -116,6 +116,7 @@ dependencies = [
  "newmayu-ipc",
  "regex",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

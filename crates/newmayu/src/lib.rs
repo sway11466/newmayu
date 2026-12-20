@@ -26,7 +26,8 @@
 //! - `layout` : キーボードの絵のデータ（キーの位置・大きさ・刻印。OS 非依存）
 //! - `help`   : 案内の窓（`&HelpMessage` / `&HelpVariable`。yamy と異なる）
 //! - `update` : 自動更新の判断（新しい版・添付ファイルの選び方、ハッシュ値の照合。OS 非依存。yamy に無い）
-//! - `update_os`: 自動更新の Win32 側（GitHub のリリースの取得、SHA-256 の計算。yamy に無い）
+//! - `update_os`: 自動更新の Win32 側（GitHub のリリースの取得、SHA-256 の計算、自動の確認と通知。yamy に無い）
+//! - `toast`  : Windows の通知（通知を出す・押されたボタンを受け取る。yamy に無い）
 
 pub mod config;
 pub mod describe;
@@ -51,6 +52,7 @@ pub mod scanmap;
 pub mod setting;
 pub mod setting_dialog;
 pub mod srcedit;
+pub mod toast;
 pub mod touchpad;
 pub mod ui;
 pub mod update;
