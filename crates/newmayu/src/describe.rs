@@ -69,7 +69,7 @@ struct YamyMod {
 }
 
 impl YamyMod {
-    /// 割付の左辺・出力キーの修飾から。newmayu に無い修飾（T- TS-）は問わない（yamy の既定）。
+    /// 割付の左辺・出力キーの修飾から。
     fn of(mods: ModSpec, edge: EdgeSpec, locks: LockSpec) -> YamyMod {
         let mut m = YamyMod {
             pressed: 0,
@@ -99,9 +99,6 @@ impl YamyMod {
             } else if locks.is_on(l) {
                 m.pressed |= 1 << lock_bit(l);
             }
-        }
-        for b in bit::TOUCHPAD..=bit::TOUCHPAD_STICKY {
-            m.dontcare |= 1 << b;
         }
         m
     }
@@ -776,6 +773,98 @@ mod tests {
             modified_key_text("A", ModSpec::any(), EdgeSpec::Both, LockSpec::any()),
             "A"
         );
+    }
+
+    #[test]
+    fn touchpad_modifiers_are_written_after_mmin_and_before_m0() {
+        // key MMIN-T-TS-M0-A（yamy の operator<<(Modifier) の順）
+        assert_eq!(
+            modified_key_text(
+                "A",
+                ModSpec::none().with(BasicMod::Mod0),
+                EdgeSpec::Both,
+                LockSpec::any()
+                    .with(LockMod::MdiMinimized)
+                    .with(LockMod::Touchpad)
+                    .with(LockMod::TouchpadSticky)
+            ),
+            "MMIN-T-TS-M0-A"
+        );
+    }
+
+    #[test]
+    fn released_touchpad_modifier_is_not_written() {
+        // key ~T-A: 「押されていない」は、ほかの修飾と同じく出ない
+        assert_eq!(
+            modified_key_text(
+                "A",
+                ModSpec::none(),
+                EdgeSpec::Both,
+                LockSpec::any().without(LockMod::Touchpad)
+            ),
+            "A"
+        );
+    }
+
+    #[test]
+    fn describe_keeps_assignments_that_differ_only_in_the_touchpad_modifier() {
+        let mut global = Keymap::global();
+        // key A = A
+        global.assign_text(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::assign_default(),
+            vec![Action::key(A)],
+            "A ".into(),
+        );
+        // key T-A = B
+        global.assign_text(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::assign_default().with(LockMod::Touchpad),
+            vec![Action::key(B)],
+            "B ".into(),
+        );
+        let mut config = Config::new(vec![global]);
+        config.key_names = vec![(A, "A".into()), (B, "B".into())];
+
+        let lines = describe(&config, &[KeymapId(0)]);
+
+        assert!(lines.contains(&" key A\t= A ".to_string()), "{lines:?}");
+        assert!(lines.contains(&" key T-A\t= B ".to_string()), "{lines:?}");
+    }
+
+    #[test]
+    fn describe_keeps_an_assignment_that_requires_the_touchpad_released() {
+        let mut global = Keymap::global();
+        // key A = A
+        global.assign_text(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::assign_default(),
+            vec![Action::key(A)],
+            "A ".into(),
+        );
+        // key ~T-A = B
+        global.assign_text(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::assign_default().without(LockMod::Touchpad),
+            vec![Action::key(B)],
+            "B ".into(),
+        );
+        let mut config = Config::new(vec![global]);
+        config.key_names = vec![(A, "A".into()), (B, "B".into())];
+
+        let lines = describe(&config, &[KeymapId(0)]);
+
+        // ~T- は書かれないが、条件が違うので別の行になる
+        assert!(lines.contains(&" key A\t= A ".to_string()), "{lines:?}");
+        assert!(lines.contains(&" key A\t= B ".to_string()), "{lines:?}");
     }
 
     #[test]
