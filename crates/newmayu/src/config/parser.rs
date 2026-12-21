@@ -294,7 +294,7 @@ struct Loader {
     def_mods: [Vec<Key>; BasicMod::ALL.len()],
     /// `define` したシンボル（小文字化）。`if` の条件に使う。
     symbols: HashSet<String>,
-    /// `if` の入れ子ごとの「いま読むか」。yamy の `m_canReadStack`。
+    /// 読んでいるファイルの `if` の入れ子ごとの「いま読むか」。yamy の `m_canReadStack`。
     can_read: Vec<bool>,
     /// `keyseq $名`（小文字化）→ 展開済みの動作列。
     keyseqs: HashMap<String, Vec<Action>>,
@@ -901,6 +901,11 @@ impl Loader {
             // include から戻ったらファイル名を戻す
             self.file = name.to_string();
         }
+        if !self.can_read.is_empty() {
+            // yamy の行番号は、最後まで読み終えた所（最後の行の次）
+            self.line = src.lines().count() + 1;
+            return self.err("`endif` の無い `if` がある");
+        }
         Ok(())
     }
 
@@ -1061,7 +1066,10 @@ impl Loader {
         // 既定修飾は取り込むファイルへ引き継ぐが、その中で変えても戻ってくると元のまま
         // （yamy は取り込むファイルを別の SettingLoader で読む）
         let saved_defaults = (self.default_assign, self.default_keyseq);
+        // `if` の段も引き継がず、取り込むファイルの中だけで閉じる
+        let saved_can_read = std::mem::take(&mut self.can_read);
         self.load_file(&path, depth + 1)?;
+        self.can_read = saved_can_read;
         (self.default_assign, self.default_keyseq) = saved_defaults;
         self.line = saved_line;
         Ok(())
@@ -3334,6 +3342,15 @@ keymap Sub : Global",
     }
 
     #[test]
+    fn if_without_endif_is_an_error() {
+        // if ( KBD109 ) の後、endif が無いままファイルが終わる。
+        // 行は yamy と同じく、読み終えた所（最後の行の次）
+        let e = load_str("if ( KBD109 )\ndefine FOO\n", "test", Path::new(".")).unwrap_err();
+        assert!(e.message.contains("`endif` の無い `if`"), "{e}");
+        assert_eq!((e.file.as_str(), e.line), ("test", 3));
+    }
+
+    #[test]
     fn if_needs_a_parenthesis() {
         assert!(load_err("if KBD109").message.contains("`(`"));
     }
@@ -5310,6 +5327,74 @@ key A = &Prefix(Sub, yes)"
         )
         .unwrap_err();
         assert!(e.message.contains("include が 16 段を超えた"), "{e}");
+    }
+
+    #[test]
+    fn endif_in_an_included_file_does_not_close_the_outer_if() {
+        // include 先の endif は、include 元の if に届かない（yamy は別の SettingLoader で読む）
+        let e = load_files(
+            "include-endif",
+            &[
+                ("top.mayu", b"if ( !X )\ninclude \"inner.mayu\"\n"),
+                ("inner.mayu", b"define Y\nendif\n"),
+            ],
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.message.contains("対応する if の無い `endif`"), "{e}");
+        assert!(e.file.ends_with("inner.mayu"), "{e}");
+        assert_eq!(e.line, 2);
+    }
+
+    #[test]
+    fn else_in_an_included_file_does_not_belong_to_the_outer_if() {
+        let e = load_files(
+            "include-else",
+            &[
+                ("top.mayu", b"if ( !X )\ninclude \"inner.mayu\"\nendif\n"),
+                ("inner.mayu", b"else\n"),
+            ],
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.message.contains("対応する if の無い `else`"), "{e}");
+        assert!(e.file.ends_with("inner.mayu"), "{e}");
+    }
+
+    #[test]
+    fn if_without_endif_in_an_included_file_is_an_error_of_that_file() {
+        // include 元の endif は、include 先の if を閉じない
+        let e = load_files(
+            "include-if",
+            &[
+                ("top.mayu", b"include \"inner.mayu\"\nendif\n"),
+                ("inner.mayu", b"if ( X )\n"),
+            ],
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.message.contains("`endif` の無い `if`"), "{e}");
+        assert!(e.file.ends_with("inner.mayu"), "{e}");
+        assert_eq!(e.line, 2);
+    }
+
+    #[test]
+    fn outer_if_continues_after_an_include() {
+        // include 先の if / endif の後も、include 元の else と endif は元の if のもの
+        let top = format!(
+            "{KEYS}\nif ( !X )\ninclude \"inner.mayu\"\nkey H = B\nelse\nkey Space = B\nendif\nkey BS = B\n"
+        );
+        let c = load_files(
+            "include-in-if",
+            &[
+                ("top.mayu", top.as_bytes()),
+                ("inner.mayu", b"if ( !X )\nkey A = B\nendif\n"),
+            ],
+            &[],
+        )
+        .unwrap();
+        // 割付は後に書いたものが先に並ぶ
+        assert_eq!(keys_of(global(&c)), vec![BS, H, A]);
     }
 
     // ---- 同梱の .mayu を読ませる（Medium） --------------------------------------

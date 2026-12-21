@@ -18,14 +18,6 @@
 
 yamy のソースは、このリポジトリにも手元にも置いていない。yamy の動きを確かめるときは、そのつどダウンロードして読む（リポジトリには入れない）。
 
-### bug-4
-
-**`endif` の無い `if` が黙って通り、include 先の `endif` が親の `if` を閉じる**
-- ゴール：`if` と `endif` の対応が 1 つのファイルの中で閉じる。`endif` の無い `if` と、include 先にだけある `endif` は、yamy と同じ扱いになる。
-- 背景：`if` の段（`can_read`）を include 先と共有していて、ファイルを読み終えたときに段が元に戻っているかを確かめていない。そのため、`endif` を書き忘れた `if` がエラーにならず、その後の行が読まれない範囲に入ったままになる。include 先に `endif` だけがあると、親の `if` を閉じてしまう。yamy はどちらも読み込みエラーにする、というのは 2026-12-18 の自動タスクの調査エージェントの報告で、yamy のソースでは確かめていない。newmayu の側はコードを読んで確かめた。動かしてはいない。
-- 対応：自動で修正。直す前に、yamy のソースで次の2つを確かめ、yamy に合わせる。確かめられないものは変えない。(1) ファイルの終わりで `if` が閉じていないときの動き（エラーか、エラーの文言と行）。(2) include 先の `endif` が、include 元の `if` に届くか。確かめた動きに合わせて、再現テスト（`if_without_endif_is_an_error`、`endif_in_an_included_file_does_not_close_the_outer_if`。名前は確かめた動きに合わせる）を書いて失敗させてから直す。同梱の `.mayu` が今の動きに頼っていないことも確かめる。
-- 該当：`crates/newmayu/src/config/parser.rs` の `load_source`、`load_if`、`load_endif`、`load_include`。
-
 ### bug-5
 
 **修飾を押し直すとき、`def mod` の先頭のキーを押す（yamy と違うかは未確認）**
