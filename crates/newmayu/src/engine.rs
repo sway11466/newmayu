@@ -169,8 +169,8 @@ pub struct Engine {
     config: Config,
     /// 前景窓に一致する `window` キーマップの列（照合順）。先頭が通常の解決の起点。
     focus: Vec<KeymapId>,
-    /// フォーカスを持つ窓。同じ窓の通知を繰り返し受けたとき（一致するキーマップも同じなら）、
-    /// `&Prefix` の途中を捨てないために覚える。
+    /// フォーカスを持つ窓。同じ窓の通知を受けたとき（題が変わったときなど）、
+    /// `&Prefix` の途中と履歴を捨てないために覚える。
     focus_hwnd: u64,
     /// フォーカス窓のクラス名の列とタイトルの列（引数の `$WindowClassName` / `$WindowTitleName`）。
     focus_class: String,
@@ -182,7 +182,7 @@ pub struct Engine {
     /// `&Prefix` を受けて次の 1 キーを待っている。
     is_prefix: bool,
     /// `&Prefix` を実行したときのキーマップ。古い順（yamy の `m_keymapPrefixHistory`）。
-    /// フォーカスが移ると消える。
+    /// フォーカスが別の窓へ移ると消える。
     prefix_history: VecDeque<KeymapId>,
     /// 待っているあいだ修飾キーを真のモディファイヤにする（yamy の `m_doesIgnoreModifierForPrefix`）。
     ignore_mods_for_prefix: bool,
@@ -308,7 +308,8 @@ impl Engine {
     }
 
     /// フォーカスが移った。`class` `title` はフック DLL が作る列（`model::WindowMatch` 参照）。
-    /// 一致する `window` キーマップを引き直し、`&Prefix` の途中なら捨てる。
+    /// 一致する `window` キーマップを引き直す。別の窓なら、`&Prefix` の途中と履歴を捨てる。
+    /// 同じ窓（題だけが変わったときなど）なら、どちらもそのまま続く（yamy の `checkFocusWindow`）。
     /// 戻り値は、窓・クラス名の列・タイトルの列のどれかが前と違ったか
     /// （yamy はこのときだけ窓の表示状態を見直す）。
     pub fn set_focus(&mut self, hwnd: u64, class: &str, title: &str) -> bool {
@@ -324,14 +325,20 @@ impl Engine {
             .split(':')
             .any(|c| c.eq_ignore_ascii_case("ConsoleWindowClass"));
         let focus = self.config.focus_keymaps(class, title);
-        if hwnd == self.focus_hwnd && focus == self.focus {
+        let same_window = hwnd == self.focus_hwnd;
+        if same_window && focus == self.focus {
             return changed;
         }
         self.focus = focus;
         self.focus_hwnd = hwnd;
-        self.is_prefix = false;
-        self.prefix_history.clear();
-        self.current = self.root();
+        if !same_window {
+            self.is_prefix = false;
+            self.prefix_history.clear();
+        }
+        // `&Prefix` の途中なら遷移先のまま。次の 1 キーを引いた後に、新しい列の先頭へ戻る
+        if !self.is_prefix {
+            self.current = self.root();
+        }
         changed
     }
 
@@ -1889,6 +1896,110 @@ mod tests {
         // 前置が解けた後の F は素通し
         assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(F)]);
         assert_eq!(feed(&mut e, Input::up(F)), vec![Output::Release(F)]);
+    }
+
+    #[test]
+    fn prefix_survives_a_title_change_of_the_same_window() {
+        let (config, mut global) = base();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        let sub = KeymapId(1);
+        // keymap Global: key X = &Prefix(Sub)
+        global.assign(X, none, both, any, vec![Action::Prefix(sub, true)]);
+        // keymap Sub : Global: key F = Right
+        let mut s = Keymap::new("Sub", Some(GLOBAL));
+        s.assign(F, none, both, any, vec![Action::key(RIGHT)]);
+        let mut e = engine(config, vec![global, s]);
+        e.set_focus(1, "a.exe:Edit", "t");
+        feed(&mut e, Input::down(X));
+        feed(&mut e, Input::up(X));
+
+        // 同じ窓の題だけが変わる
+        e.set_focus(1, "a.exe:Edit", "u");
+
+        // 次の 1 キーは Sub で解決される
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(RIGHT)]);
+    }
+
+    /// 題で一致する window キーマップが変わる設定。題 `t` の窓（hwnd 1）にフォーカスがある。
+    ///
+    /// ```text
+    /// keymap Global              : key X = &Prefix(Sub)
+    /// keymap Sub : Global        : key F = Right
+    /// window U /a/ && /u/ : Global : key F = B  key A = &KeymapPrevPrefix(1)
+    /// ```
+    fn title_keymap_engine() -> Engine {
+        let (config, mut global) = base();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        let sub = KeymapId(1);
+        global.assign(X, none, both, any, vec![Action::Prefix(sub, true)]);
+        let mut s = Keymap::new("Sub", Some(GLOBAL));
+        s.assign(F, none, both, any, vec![Action::key(RIGHT)]);
+        let mut u = Keymap::new("U", Some(GLOBAL));
+        u.window = Some(WindowMatch::new("a", Some("u"), WindowOp::And).unwrap());
+        u.assign(F, none, both, any, vec![Action::key(B)]);
+        u.assign(A, none, both, any, vec![Action::KeymapPrevPrefix(1)]);
+        let mut e = engine(config, vec![global, s, u]);
+        e.set_focus(1, "a.exe:Edit", "t");
+        e
+    }
+
+    #[test]
+    fn prefix_survives_a_title_change_that_changes_the_window_keymaps() {
+        let mut e = title_keymap_engine();
+        tap(&mut e, X);
+
+        // 同じ窓の題が変わり、window U も一致するようになる
+        e.set_focus(1, "a.exe:Edit", "u");
+
+        // 次の 1 キーは Sub で、その後は新しい列の先頭の U で解決される
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(RIGHT)]);
+        assert_eq!(feed(&mut e, Input::up(F)), vec![Output::Release(RIGHT)]);
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn prefix_survives_a_title_change_before_the_prefix_key_is_released() {
+        let mut e = title_keymap_engine();
+        feed(&mut e, Input::down(X));
+
+        e.set_focus(1, "a.exe:Edit", "u");
+
+        // X の離しの後も、次の 1 キーは Sub で解決される
+        assert_eq!(feed(&mut e, Input::up(X)), vec![]);
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(RIGHT)]);
+    }
+
+    #[test]
+    fn prefix_history_survives_a_title_change_of_the_same_window() {
+        let mut e = title_keymap_engine();
+        tap(&mut e, X);
+        tap(&mut e, F);
+
+        e.set_focus(1, "a.exe:Edit", "u");
+
+        // window U の key A = &KeymapPrevPrefix(1): 1 段前は Global で、A がそのまま出る
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn title_change_without_a_prefix_uses_the_new_window_keymaps() {
+        let mut e = title_keymap_engine();
+
+        e.set_focus(1, "a.exe:Edit", "u");
+
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn prefix_is_dropped_when_another_window_gets_the_focus() {
+        let mut e = title_keymap_engine();
+        tap(&mut e, X);
+
+        // 別の窓へ移る
+        e.set_focus(2, "a.exe:Edit", "u");
+
+        // Sub ではなく、移った先の window U で解決される
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(B)]);
     }
 
     /// マニュアルの `&KeymapPrevPrefix` の例。Y は F、出力の C・D は H・RIGHT で代える。
@@ -3454,6 +3565,24 @@ mod tests {
         feed(&mut e, Input::down(X));
         feed(&mut e, Input::up(X));
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn keymap_parent_without_a_parent_passes_the_key_through() {
+        let (config, mut global) = base();
+        // keymap Global（親は無い）: key A = &KeymapParent
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::KeymapParent],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // 親が無ければ &Default と同じで、A がそのまま出る
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(A)]);
     }
 
     #[test]
