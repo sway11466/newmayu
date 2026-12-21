@@ -42,6 +42,13 @@ yamy と見比べる場所に触るものは、yamy と同等の機能が揃っ�
 - 対応：未定。
 - 該当：`crates/hook/src/lib.rs`。
 
+### キー名の引き方（別名が勝つ）を 1 か所にする
+
+- ゴール：名前からキーを引く決まり（別名をキー名より先に見る）が 1 か所にあり、`.mayu` の読み込みとキーの割り当ての画面が同じ決まりで引く。
+- 背景：`key_by_name` は別名を先に引き、`finish` は `Config::names` を作るときに、別名と同じキー名を外している（bug-3 の修正で入った）。同じ決まりを 2 か所に書いているので、片方だけ直すと、画面で打ったキー名（`Config::key_by_name`）と `.mayu` の同じ名前が別のキーを指す。`parser.rs` の中の yamy と対応させた関数なので、この時期にする。
+- 対応：未定。
+- 該当：`crates/newmayu/src/config/parser.rs` の `key_by_name`・`finish`、`crates/newmayu/src/model.rs` の `Config::key_by_name`。
+
 ## いつでも
 
 ### 窓の補助関数をまとめる
