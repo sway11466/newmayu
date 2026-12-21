@@ -1331,11 +1331,9 @@ impl Loader {
         };
         let idx = self.key_index_by_non_alias_name(t)?;
         self.expect_end(cur)?;
-        let l = lower(&alias);
-        if self.names.contains_key(&l) || self.aliases.contains_key(&l) {
-            return self.err(format!("キー名 `{alias}` は定義済み"));
-        }
-        self.aliases.insert(l, idx);
+        // 既存のキー名と同じでもよい（引くときに別名が勝つ）。同じ別名を 2 回定義したら、
+        // 最初の定義が残る（yamy の addAlias は map::insert）
+        self.aliases.entry(lower(&alias)).or_insert(idx);
         Ok(())
     }
 
@@ -2532,10 +2530,11 @@ impl Loader {
         }
     }
 
+    /// 名前からキーを引く。別名を先に見る（yamy の `Keyboard::searchKey`）。
     fn key_by_name(&self, t: &Token) -> Result<Key> {
         let name = self.name_of(t)?;
         let l = lower(&name);
-        match self.names.get(&l).or_else(|| self.aliases.get(&l)) {
+        match self.aliases.get(&l).or_else(|| self.names.get(&l)) {
             Some(&i) => Ok(self.keys[i]),
             None => self.err(format!("キー `{name}` は未定義")),
         }
@@ -2628,9 +2627,11 @@ impl Loader {
                 config.key_names.push((*k, n.clone()));
             }
         }
+        // 別名と同じキー名は、引いても別名が勝つので入れない
         config.names = self
             .names
             .iter()
+            .filter(|(n, _)| !self.aliases.contains_key(*n))
             .chain(&self.aliases)
             .map(|(n, i)| (n.clone(), self.keys[*i]))
             .collect();
@@ -5784,6 +5785,40 @@ key A = &Prefix(Sub, yes)"
         // def alias Y = X   （yamy の searchKeyByNonAliasName）
         let e = load_err("def alias X = H\ndef alias Y = X");
         assert!(e.message.contains("別名は使えない"), "{e}");
+    }
+
+    #[test]
+    fn def_alias_wins_over_an_existing_key_name() {
+        // def alias A = H
+        // key A = B   （yamy の searchKey は別名を先に引く）
+        let c = load_ok("def alias A = H\nkey A = B");
+        assert_eq!(keys_of(global(&c)), vec![H]);
+    }
+
+    #[test]
+    fn def_alias_right_side_is_the_key_even_if_an_alias_has_the_same_name() {
+        // def alias A = H
+        // def alias X = A   （searchKeyByNonAliasName は別名を見ないので、X は元の A）
+        // key X = B
+        let c = load_ok("def alias A = H\ndef alias X = A\nkey X = B");
+        assert_eq!(keys_of(global(&c)), vec![A]);
+    }
+
+    #[test]
+    fn first_def_alias_of_the_same_name_remains() {
+        // def alias X = H
+        // def alias X = A   （yamy の addAlias は map::insert なので、最初の定義が残る）
+        // key X = B
+        let c = load_ok("def alias X = H\ndef alias X = A\nkey X = B");
+        assert_eq!(keys_of(global(&c)), vec![H]);
+    }
+
+    #[test]
+    fn config_names_have_only_the_alias_when_a_key_has_the_same_name() {
+        // def alias H = A
+        let c = load_ok("def alias H = A");
+        let found: Vec<_> = c.names.iter().filter(|(n, _)| n == "h").collect();
+        assert_eq!(found, vec![&("h".to_string(), A)]);
     }
 
     #[test]
