@@ -192,7 +192,7 @@ pub struct Engine {
     pressed: HashSet<Key>,
     /// 押したときに出した動作列（離しで使う）。
     held: HashMap<Key, Held>,
-    /// IME などの鍵の状態。外から `set_ime` で入る。分からないうちは全部オフ（yamy と同じ）。
+    /// IME などの鍵の状態。外から `set_lock` などで入る。分からないうちは全部オフ（yamy と同じ）。
     locks: LockState,
     /// OS に押したと伝えてまだ離していないキー。
     win32_pressed: HashSet<Key>,

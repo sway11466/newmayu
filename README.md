@@ -29,7 +29,7 @@ newmayu は、この 2 つが作ってきた設定言語と動きを受け継ぎ
 
 インストーラー版（MSI）と zip 版があります。中身は同じです。
 
-- 起動するとタスクトレイに常駐します。トレイのメニューから、再読込・設定の切り替え・設定・一時停止・ログ・終了ができます。
+- 起動するとタスクトレイに常駐します。トレイのメニューから、設定の再読込・設定の切り替え・設定・一時停止・ログ・終了ができます。
 - 設定の一覧（`yamy.ini`）と `.mayu` は、`newmayu.exe` と同じフォルダから読みます（yamy と同じ）。自分の `.mayu` を使うときは、このフォルダに置いてください。
 - インストーラー版はユーザーごとに入れ（`%LOCALAPPDATA%\Programs\newmayu`）、ログオン時に起動します。
 
@@ -46,6 +46,7 @@ newmayu は、この 2 つが作ってきた設定言語と動きを受け継ぎ
 - [doc/spec.md](doc/spec.md) — 外部仕様（`.mayu` の構文と `&関数`、newmayu の対応と yamy との違い）
 - [doc/test.md](doc/test.md) — テスト方針
 - [doc/backlog.md](doc/backlog.md) — 未完了の作業
+- [doc/refactoring.md](doc/refactoring.md) — リファクタリング（動きを変えずに直せる箇所）
 - [doc/release.md](doc/release.md) — 配布
 
 ## ライセンス

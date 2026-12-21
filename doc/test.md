@@ -37,7 +37,7 @@ newmayu での置き場所:
 |---|---|---|
 | 字句解析・構文解析（`crates/newmayu/src/config/`）、エンジンの判断（`crates/newmayu/src/engine.rs` の入力 → 出力） | Small | `cargo test` |
 | `.mayu` ファイルを読ませる確認 | Medium | `cargo test` |
-| 実機テスト `selftest`（フック → エンジン → `SendInput` の通し） | Medium | 手元で `cargo run --bin selftest` |
+| 実機テスト `selftest`（フック → エンジン → `SendInput` の通し） | Medium | 手元で `cargo build --workspace` の後に `cargo run --bin selftest` |
 
 テストの大半を Small に置く。Medium は Small で確かめられない境目（ファイル、OS の API）だけにする。
 

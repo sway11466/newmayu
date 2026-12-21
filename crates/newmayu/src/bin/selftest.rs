@@ -2,8 +2,11 @@
 //! 「A を押すと B が出る」の形で確かめる。
 //!
 //! ```text
+//! cargo build --workspace
 //! cargo run --bin selftest
 //! ```
+//!
+//! 同じフォルダの `newmayu.exe` を使うので、先に `cargo build --workspace` を実行する。
 //!
 //! やること:
 //! 1. 一時フォルダに小さな `.mayu` を書く（`key A = B`、`key C-H = BackSpace`）

@@ -37,8 +37,11 @@
 //!                                              #        | &EmacsEditKillLineFunc | &EmacsEditKillLinePred(ACTION, ACTION)
 //!                                              # MODKEY の修飾には IL-（IME オン）IC-/I-（変換中）
 //!                                              # NL- CL- SL- KL-（NumLock CapsLock ScrollLock カナ）
-//!                                              # L0-〜L9-（&Toggle で切り替えるロック）も書ける
-//! mod MODNAME (=|+=|-=) [!!]KEY...                # !! はワンショット（単独で押して離したらそのキー）
+//!                                              # L0-〜L9-（&Toggle で切り替えるロック）
+//!                                              # T- TS-（タッチパッドに指が触れている。TS- は指を離しても、キーが全部離れるまで続く）も書ける
+//! mod MODNAME (=|+=|-=) [!|!!|!!!]KEY...       # ! は真のモディファイヤ（修飾としてだけ働き、そのキー自身は出さない）
+//!                                              # !! はワンショット（単独で押して離したらそのキー）
+//!                                              # !!! はキーリピートするワンショット（押し続けると、そのキーを繰り返し出す）
 //! keyseq $NAME = ACTION...                     # 使う側で展開する。キーに IL- IC- なども書ける（def subst の右辺で効く）
 //! ```
 //!
@@ -47,7 +50,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold` 以外の `def option`、上記以外の `&関数`、割当修飾の T- TS-）は
+//! これ以外（`KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold` 以外の `def option`、上記以外の `&関数`）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、
