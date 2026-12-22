@@ -54,10 +54,10 @@ yamy と見比べる場所に触るものは、yamy と同等の機能が揃っ�
 ### 窓の補助関数をまとめる
 
 - ゴール：窓を 1 つ足すときに、DPI の換算・文字列の変換・マウスの座標・フォントの作成と破棄・窓に結び付ける状態を書き写さずに済む。
-- 背景：`scale`、`wide`、`point_of`、`track_leave` が案内の窓とキーボードの絵の窓で同じ中身。`Fonts` もフォント名と大きさのほかは同じ。`send` はキーボードの絵の窓とログダイアログで同じ。窓に状態を結び付ける処理（`GWLP_USERDATA` に `Box` のポインタを置く）は `dialog.rs` にあるが、案内の窓とトレイは自分で書いている。リストビューの列・行・欄の文字列・選ばれている行を、`LVITEMW` / `LVCOLUMNW` の詰め方を書かずに呼べる薄い関数もここに含める（設定ダイアログとキーの割り当ての表が、それぞれ自分で詰めている）。
+- 背景：`scale`、`wide`、`point_of`、`track_leave` が案内の窓とキーボードの絵の窓で同じ中身。`Fonts` もフォント名と大きさのほかは同じ。`send` はキーボードの絵の窓・ログダイアログ・キーの割り当ての表・調査ダイアログ・バージョン情報の画面で同じ。チェックボックスの状態を読む・変えるメッセージの番号（`BM_GETCHECK`・`BM_SETCHECK`）も、キーボードの絵の窓・キーの割り当ての表・バージョン情報の画面がそれぞれ定数で持っている。部品を出す・隠す処理も、バージョン情報の画面（`show_item`）とキーボードの絵の窓にある。窓に状態を結び付ける処理（`GWLP_USERDATA` に `Box` のポインタを置く）は `dialog.rs` にあるが、案内の窓とトレイは自分で書いている。リストビューの列・行・欄の文字列・選ばれている行を、`LVITEMW` / `LVCOLUMNW` の詰め方を書かずに呼べる薄い関数もここに含める（設定ダイアログとキーの割り当ての表が、それぞれ自分で詰めている）。
 - 対象外：設定ダイアログ（yamy の dlgsetting の写し）とキーの割り当ての表（newmayu 独自の画面）は目的が別なので、共通の表の型は作らない。
 - 対応：未定。
-- 該当：`crates/newmayu/src/help.rs`、`keyboard.rs`、`log_dialog.rs`、`ui.rs`、`dialog.rs`、`setting_dialog.rs` の `Setting`、`keyedit.rs` の `init_list`・`fill`・`selected`。
+- 該当：`crates/newmayu/src/help.rs`、`keyboard.rs`、`log_dialog.rs`、`investigate_dialog.rs`、`version_dialog.rs`、`ui.rs`、`dialog.rs`、`setting_dialog.rs` の `Setting`、`keyedit.rs` の `init_list`・`fill`・`selected`。
 
 ### `main` を段ごとに分ける
 

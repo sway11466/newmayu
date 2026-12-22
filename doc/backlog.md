@@ -167,7 +167,7 @@ yamy のソースは、このリポジトリにも手元にも置いていない
   - 通知センター（タスクバーの時計を押すと開く一覧）に残った通知を、後から押してボタンが効くか。
   - ボタン付きの通知に要る Windows へのアプリの登録が、zip 版でもできるか。
   - インストーラー版で、利用者が書き換えた同梱の `.mayu` が上書きされずに残るか（[installer/main.wxs](../installer/main.wxs) は同梱の `.mayu` に特別な指定をしていない）。
-- 該当：未定。
+- 該当：`crates/newmayu/src/` の `update.rs`（判断）、`update_os.rs`（取得と入れ替え）、`toast.rs`（通知）、`version_dialog.rs`（画面）、`setting.rs`（`yamy.ini`）、`main.rs`（起動時の組み込み：自動の確認の開始、通知のボタンの受け取り、入れ替えの後の起動し直し）、`crates/newmayu/build.rs`（同梱の `.mayu` の照合用の情報）、`crates/setup/`（使用中のフック DLL の改名）。
 
 ## リファクタリング
 
