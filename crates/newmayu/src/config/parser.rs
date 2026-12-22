@@ -50,7 +50,7 @@
 //! `U-` `D-` は押し・離しの区別（両方または無指定なら両方）。
 //! 未指定の `IC-` は「変換中でない」を要求し（yamy の既定）、`IL-` は dontcare。
 //!
-//! これ以外（`KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold` 以外の `def option`、上記以外の `&関数`）は
+//! これ以外（`KL-`・`delay-of !!!`・`mouse-event`・`drag-threshold`・`sts4mayu`・`cts4mayu` 以外の `def option`、上記以外の `&関数`）は
 //! エラーにする。
 //!
 //! ファイルの文字コードは UTF-8（BOM の有無は問わない）か CP932。UTF-8 として正しければ UTF-8、

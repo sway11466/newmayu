@@ -1233,7 +1233,7 @@ pub struct Config {
     pub touchpad: bool,
     /// `def key` の最初の名前（yamy の `Key::getName`）。`&DescribeBindings` で使う。
     pub key_names: Vec<(Key, String)>,
-    /// `def key` と `def alias` の名前の全部（小文字）。画面で打ったキー名を引くのに使う。
+    /// `def key` と `def alias` の名前（小文字）。別名と同じキー名は入れない（引くと別名が勝つ）。画面で打ったキー名を引くのに使う。
     pub names: Vec<(String, Key)>,
 }
 
