@@ -14,6 +14,9 @@
            Scope="perUserOrMachine">
     <!-- 使用中のフック DLL が残っていても、再起動は求めない -->
     <Property Id="REBOOT" Value="ReallySuppress" />
+    <!-- フック DLL を読み込んでいるほかのアプリを、Windows Installer に終わらせない
+         （画面を出さずに入れるとき、決めておかないと終わらせようとする） -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
 
     <!-- 同じ版の作り直しでも入れ替える（ドッグフーディング用）。
          新しい版を入れてから古い版を消す。先に消すと、使用中のフック DLL の消去が
@@ -102,7 +105,28 @@
                   ExeCommand=""
                   Execute="immediate"
                   Return="asyncNoWait" />
+
+    <!-- 前の版のフック DLL はほかのアプリに読み込まれたままで上書きできないので、先に改名する。
+         途中で失敗したら、名前を戻して（中身は crates/setup）、前の版を起動し直す -->
+    <Binary Id="Setup" SourceFile="$(var.BinDir)\newmayu_setup.dll" />
+    <CustomAction Id="SetRenameHookDll" Property="RenameHookDll" Value="[INSTALLFOLDER]" />
+    <CustomAction Id="SetRestoreHookDll" Property="RestoreHookDll" Value="[INSTALLFOLDER]" />
+    <CustomAction Id="RenameHookDll" BinaryRef="Setup" DllEntry="RenameHookDll" Execute="deferred" Return="ignore" />
+    <CustomAction Id="RestoreHookDll" BinaryRef="Setup" DllEntry="RestoreHookDll" Execute="rollback" Return="ignore" />
+    <CustomAction Id="RelaunchNewmayu"
+                  FileRef="newmayu.exe"
+                  ExeCommand=""
+                  Execute="rollback"
+                  Return="asyncNoWait" />
+
     <InstallExecuteSequence>
+      <!-- 失敗したときの処理は後ろから順に戻るので、newmayu を終わらせる前に置くと、
+           ファイルが戻った後に、名前を戻す・起動するの順に動く -->
+      <Custom Action="RelaunchNewmayu" Before="SetRestoreHookDll" Condition="WIX_UPGRADE_DETECTED" />
+      <Custom Action="SetRestoreHookDll" Before="RestoreHookDll" Condition="WIX_UPGRADE_DETECTED" />
+      <Custom Action="RestoreHookDll" Before="Wix4CloseApplications_X64" Condition="WIX_UPGRADE_DETECTED" />
+      <Custom Action="SetRenameHookDll" Before="RenameHookDll" Condition="WIX_UPGRADE_DETECTED" />
+      <Custom Action="RenameHookDll" Before="InstallFiles" Condition="WIX_UPGRADE_DETECTED" />
       <!-- アンインストールでもファイルを消す前に終わらせる（既定はファイルを入れる直前） -->
       <Custom Action="override Wix4CloseApplications_X64" Before="RemoveFiles" />
       <Custom Action="LaunchNewmayu" After="InstallFinalize" Condition="NOT REMOVE" />

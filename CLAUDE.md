@@ -22,6 +22,7 @@ newmayu — キーカスタマイズソフト mayu/yamy を Rust で作り直す
 - 構成: Cargo ワークスペース。パッケージは `crates/` に並べる。
   - `crates/newmayu/` — 本体。フックを張り、`.mayu` の設定でキーを差し替え、タスクトレイに常駐する。
   - `crates/hook/` — フック DLL（yamy の hook.cpp に当たる）。各 GUI プロセスに読み込まれ、IME・フォーカスの変化を本体へ通知する。
+  - `crates/setup/` — インストーラー（MSI）の中で動く処理。使用中のフック DLL を改名する。
   - `crates/ipc/` — フック DLL から本体へ届く通知の形（メールスロット）。DLL と本体の両方が使う。
 
 ## ドキュメント

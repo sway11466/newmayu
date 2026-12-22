@@ -268,6 +268,12 @@ pub fn msiexec_succeeded(code: i32) -> bool {
     matches!(code, 0 | 3010 | 1641)
 }
 
+/// 入れ始めた版（`installing`）が入っていないか。インストーラーは newmayu を終わらせてから入れるので、
+/// 失敗したことは、起動し直した前の版がこれで知る。
+pub fn install_failed(installing: &Version, current: &Version) -> bool {
+    current < installing
+}
+
 /// 新しい版の通知を出すか。「2 度と出さない」で止めた版（`skipped`）より新しい版だけ出す。
 pub fn should_notify(found: &Version, skipped: Option<&Version>) -> bool {
     skipped.is_none_or(|s| found > s)
@@ -624,6 +630,13 @@ mod tests {
         assert!(xml.contains("newmayu を更新できませんでした"));
         assert!(xml.contains("a&lt;b"));
         assert!(xml.contains(r#"<toast launch="dismiss""#));
+    }
+
+    #[test]
+    fn install_failed_when_still_older_than_installing() {
+        assert!(install_failed(&v("0.3.1"), &v("0.3.0")));
+        assert!(!install_failed(&v("0.3.1"), &v("0.3.1")));
+        assert!(!install_failed(&v("0.3.1"), &v("0.4.0")));
     }
 
     #[test]

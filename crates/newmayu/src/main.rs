@@ -1018,6 +1018,7 @@ fn main() -> ExitCode {
         }),
     );
     update_os::notify_if_updated();
+    update_os::notify_if_install_failed();
     update_os::watch();
 
     let mut msg = MSG::default();

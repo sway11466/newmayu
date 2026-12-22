@@ -55,6 +55,8 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const WATCH_TICK: Duration = Duration::from_secs(10 * 60);
 /// 新しい版の通知の印。残っている通知を、次の通知で置き換える。
 const NOTICE_TAG: &str = "update";
+/// 更新できなかったときの通知の名前。新しい版の通知で上書きされないように分ける。
+const FAILED_TAG: &str = "update-failed";
 
 /// 自動の確認を始める。起動したときと、その後 24 時間ごとに、`yamy.ini` でオンなら確認し、
 /// 新しい版があれば通知を出す。失敗はログだけ。
@@ -144,7 +146,7 @@ pub fn start_update() -> JoinHandle<()> {
             Ok(v) => log!("更新: {} に入れ替えた", v.to_text()),
             Err(e) => {
                 log!("更新: 入れ替えられなかった: {e}");
-                if let Err(e) = toast::show(&update::failed_xml(&e), NOTICE_TAG) {
+                if let Err(e) = toast::show(&update::failed_xml(&e), FAILED_TAG) {
                     log!("更新: {e}");
                 }
             }
@@ -492,7 +494,9 @@ pub fn update_msi(current: &Version) -> Result<Version, String> {
     let work = work_dir();
     let _ = std::fs::remove_dir_all(&work);
     let (version, msi) = prepare(current, Package::Msi, &work)?;
-    let log = work.join("msiexec.log");
+    let log = work.join(MSI_LOG);
+    std::fs::write(work.join(INSTALLING), version.to_text())
+        .map_err(|e| format!("{} に書けない: {e}", work.display()))?;
     let status = std::process::Command::new(system32("msiexec.exe"))
         .arg("/i")
         .arg(&msi)
@@ -500,7 +504,9 @@ pub fn update_msi(current: &Version) -> Result<Version, String> {
         .arg("/l*v")
         .arg(&log)
         .status()
-        .map_err(|e| format!("msiexec を起こせない: {e}"))?;
+        .map_err(|e| format!("msiexec を起こせない: {e}"));
+    let _ = std::fs::remove_file(work.join(INSTALLING));
+    let status = status?;
     match status.code() {
         Some(code) if update::msiexec_succeeded(code) => Ok(version),
         _ => Err(format!(
@@ -510,6 +516,42 @@ pub fn update_msi(current: &Version) -> Result<Version, String> {
         )),
     }
 }
+
+/// 入れ始めた版を書いておくファイル（[`work_dir`] の中）。msiexec の終わりを見届けたら消す。
+/// 起動したときに残っていれば、インストーラーに終わらされて結果を見ていない。
+const INSTALLING: &str = "installing.txt";
+
+/// 前の実行で入れ始めた版が入っていなければ、失敗したことを通知する。
+pub fn notify_if_install_failed() {
+    let Some(current) = Version::parse(env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    let Some(installing) = take_installing(&work_dir()) else {
+        return;
+    };
+    if update::install_failed(&installing, &current) {
+        let reason = format!(
+            "{} を入れられない。ログ: {}",
+            installing.to_text(),
+            work_dir().join(MSI_LOG).display()
+        );
+        log!("更新: 入れ替えられなかった: {reason}");
+        if let Err(e) = toast::show(&update::failed_xml(&reason), FAILED_TAG) {
+            log!("更新: {e}");
+        }
+    }
+}
+
+/// [`INSTALLING`] を読んで消す。
+fn take_installing(work: &Path) -> Option<Version> {
+    let path = work.join(INSTALLING);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    Version::parse(text.trim())
+}
+
+/// msiexec のログ（[`work_dir`] の中）。
+const MSI_LOG: &str = "msiexec.log";
 
 /// 入れ替えの後の再起動に要るもの（[`set_restart`]）。
 struct Restart {
@@ -876,6 +918,17 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(exe, "old exe");
         assert!(!left);
+    }
+
+    #[test]
+    fn take_installing_reads_once() {
+        let dir = temp("installing");
+        write(&dir, INSTALLING, "0.3.1");
+        let first = take_installing(&dir);
+        let second = take_installing(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first, Version::parse("0.3.1"));
+        assert_eq!(second, None);
     }
 
     #[test]
