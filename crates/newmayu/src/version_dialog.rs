@@ -62,7 +62,8 @@ fn dlg() -> Option<HWND> {
 
 /// 画面に出す文面（yamy の `IDS_version` の並び）。
 /// yamy の「built by ユーザー名@コンピューター名」は出さない（作った人の環境を配布物に入れない）。
-fn text(version: &str, at: &str, compiler: &str, module: &str) -> String {
+/// yamy の exe のパスの行は出さない（オーナーの判断）。
+fn text(version: &str, at: &str, compiler: &str) -> String {
     [
         &format!("newmayu {version}"),
         &format!("  {HOMEPAGE}"),
@@ -72,8 +73,6 @@ fn text(version: &str, at: &str, compiler: &str, module: &str) -> String {
         "",
         &format!("  {at}"),
         &format!("  {compiler}"),
-        "",
-        &format!("  {module}"),
         "",
         "This program derived from",
         "  YAMY",
@@ -295,7 +294,6 @@ unsafe extern "system" fn version_proc(dlg: HWND, msg: u32, w: WPARAM, l: LPARAM
                         &version(),
                         env!("NEWMAYU_BUILT_AT"),
                         env!("NEWMAYU_COMPILER"),
-                        &module_path(),
                     ),
                 );
             }
@@ -418,22 +416,17 @@ mod tests {
 
     #[test]
     fn text_follows_the_layout_of_yamy() {
-        let t = text(
-            "0.2.0",
-            "Dec  6 2026 12:00:00",
-            "rustc 1.90.0",
-            r"C:\newmayu\newmayu.exe",
-        );
+        let t = text("0.2.0", "Dec  6 2026 12:00:00", "rustc 1.90.0");
         let lines: Vec<&str> = t.split("\r\n").collect();
         assert_eq!(lines[0], "newmayu 0.2.0");
         assert_eq!(lines[1], format!("  {HOMEPAGE}"));
         assert_eq!(lines[3..5], ["Copyright (C) 2026,", "  sway"]);
         assert_eq!(lines[6..8], ["  Dec  6 2026 12:00:00", "  rustc 1.90.0"]);
-        assert_eq!(lines[9], r"  C:\newmayu\newmayu.exe");
-        assert_eq!(lines[11], "This program derived from");
-        assert_eq!(lines[12], "  YAMY");
-        assert_eq!(lines[16], "  窓使いの憂鬱");
-        assert_eq!(lines.len(), 20);
+        assert_eq!(lines[9], "This program derived from");
+        assert_eq!(lines[10], "  YAMY");
+        assert_eq!(lines[14], "  窓使いの憂鬱");
+        assert_eq!(lines.len(), 18);
+        assert!(!t.contains("newmayu.exe"));
         assert!(!t.contains("built by"));
     }
 }
