@@ -33,17 +33,9 @@ yamy のソースは、このリポジトリにも手元にも置いていない
 - 背景：2026-12-22 に yamy のソース（ampmmn/yamy の 4789da4。`setting.cpp` と `keyboard.cpp`）を読んで確かめた。どれも yamy の動きは、書いた人の意図と違う設定になりやすいので、newmayu は変えていない。
   - `def key Foo = 0x01 0x02 0x03 0x04 0x05`（スキャンコードが 5 個）と、`key C- = B`（既定の修飾の後ろに余分なトークン）：yamy は余った分を捨て、`back garbage is ignored.` の警告をログに出して読み進める。newmayu には設定の読み込みの警告が無いので、合わせると黙って捨てることになる。テストは `def_key_with_five_scan_codes_is_an_error`、`tokens_after_the_default_modifiers_are_an_error`
   - `def key A = 0x01`（定義済みのキー名をもう一度定義する）：yamy は両方のキーを残す。その名前がどちらを指すかは、定義の順ではなくスキャンコードの値で決まることがある（`Keyboard::addKey` がスキャンコードのハッシュの桶に入れ、名前の検索が桶の順に見るため）。テストは `defining_a_key_name_twice_is_an_error`
-- 対応：オーナーが決める。今の動き（エラー）を残すなら、違いを spec.md に書いて、このエントリを消す。余分なトークンを警告にするなら、読み込みの警告を出す仕組みを先に作る。
+- 対応：オーナーが決める（2026-12-22 オーナー：3つは個別に決める。それまで今のままにしておく）。今の動き（エラー）を残すなら、違いを spec.md に書いて、このエントリを消す。余分なトークンを警告にするなら、読み込みの警告を出す仕組みを先に作る。
 - 考慮外：`key = IC-`（出力キーの既定に鍵の修飾）は、yamy も `invalid modifier at this context` のエラーにするので、今のままでよい。
 - 該当：`crates/newmayu/src/config/parser.rs` の `def key` と `key` の既定の修飾の読み取り、上のテスト。
-
-### bug-8
-
-**`&Prefix` の後に別の窓へ移ると、yamy は直後の修飾キーを OS に届けない（newmayu は届ける）**
-- ゴール：`&Prefix` の後に別の窓へ移ったときの、直後の修飾キーの扱いが決まっていて、yamy と違うなら [spec.md](spec.md) に書いてある。
-- 背景：yamy は、別の窓へ移ると現在のキーマップを移った先の先頭に戻し、プレフィックスの履歴も消すが、プレフィックスの途中だという印（`m_isPrefix`）を落とさない（`engine.cpp` の `checkFocusWindow` と、そこから呼ぶ `setCurrentKeymap`）。そのため、移った直後に押した修飾キーが、プレフィックスの途中と同じく真のモディファイヤ扱いになり、OS に届かない。キーマップはもう遷移先ではないので、印だけが残るのは落とし忘れで、不合理と考えた。newmayu は、別の窓へ移るとプレフィックスの途中を全部捨てるので、修飾キーもふつうに届く。
-- 対応：オーナーが決める。newmayu の動き（修飾もふつうに届く）を残すなら、違いを spec.md に書いて、このエントリを消す。
-- 該当：`crates/newmayu/src/engine.rs` の `set_focus`。
 
 ### bug-9
 
