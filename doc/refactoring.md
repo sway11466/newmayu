@@ -82,6 +82,21 @@ yamy と見比べる場所に触るものは、yamy と同等の機能が揃っ�
 - 対応：未定。
 - 該当：`crates/newmayu/src/log_dialog.rs`、`investigate_dialog.rs`、`version_dialog.rs`。
 
+### 改名した古いフック DLL の名前の決まりを 1 か所にする
+
+- ゴール：改名した古いフック DLL の名前（`newmayu_hook.dll.<数字>.old`）を作る決まりと、その名前かどうかを見分ける決まりが 1 か所にあり、インストーラーの中で動く処理と本体が同じものを使う。
+- 背景：インストーラーの中で動く処理（`crates/setup`）が改名した DLL は、本体が後の起動で `update::is_leftover` に合うものだけを消す。名前の書式と DLL の名前は、`crates/setup/src/lib.rs`（`DLL`・`rename_dll`・`renamed_stamp`）と本体（`update.rs` の `leftover_name`・`is_leftover`・`placement`、`notify.rs` の `DLL_FILE`）がそれぞれ自分で持っている。両方を突き合わせるテストは無いので、片方だけ書式を変えると、テストは通ったまま、インストール先に `.old` が残り続ける。見分け方もすでに少し違う（`is_leftover` は小文字にして数字だけを許し、`renamed_stamp` は大文字と小文字を区別して `u64` に読めるかで見る）。数字の作り方（UNIX 秒）も `update_os.rs` の `stamp` と `crates/setup/src/lib.rs` にある。
+- 対象外：`crates/ipc` は通知の形のクレートなので、ここには置かない。`installer/main.wxs` の `newmayu_hook.dll` は入れるファイルの名前で、別の用途。
+- 対応：未定。
+- 該当：`crates/setup/src/lib.rs`、`crates/newmayu/src/update.rs`、`update_os.rs` の `stamp`、`notify.rs` の `DLL_FILE`。
+
+### `module_path` をログダイアログへ移す
+
+- ゴール：自分の exe のパスを返す関数が、それを使うログダイアログにある。
+- 背景：`version_dialog.rs` の `module_path` は、バージョン情報の画面が exe のパスを出さなくなってから、ログの見出し（`log_dialog.rs`）だけが使っている。バージョン情報の画面のモジュールに、ログのためだけの関数と `GetModuleFileNameW` の import が残っている。関数のコメントも「ログの見出しもこれを使う」のまま。
+- 対応：未定。
+- 該当：`crates/newmayu/src/version_dialog.rs` の `module_path`、`log_dialog.rs`。
+
 ### `keyedit.rs` を役割ごとに分ける
 
 - ゴール：表・ファイルへの書き込み・レジストリ・キーの記録・ダイアログを、それぞれ別のファイルで読める。
