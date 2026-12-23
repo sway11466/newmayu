@@ -454,6 +454,14 @@ mod tests {
     }
 
     #[test]
+    fn newest_includes_a_prerelease() {
+        let releases = [release("v0.3.0-beta.1")];
+        let (found, version) = newest(&releases, &v("0.2.0")).unwrap();
+        assert_eq!(found.tag, "v0.3.0-beta.1");
+        assert_eq!(version, v("0.3.0-beta.1"));
+    }
+
+    #[test]
     fn check_finds_newer_version() {
         let releases = Ok(vec![release("v0.3.0"), release("v0.2.0")]);
         assert_eq!(check(releases, &v("0.2.0")), Check::Newer(v("0.3.0")));

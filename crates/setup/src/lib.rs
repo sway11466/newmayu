@@ -189,6 +189,16 @@ mod tests {
     }
 
     #[test]
+    fn restore_dll_without_a_renamed_dll_does_nothing() {
+        let dir = temp("restore-none");
+        let result = restore_dll(&dir);
+        let got = files(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!result.unwrap());
+        assert_eq!(got, []);
+    }
+
+    #[test]
     fn restore_dll_keeps_existing_dll() {
         let dir = temp("restore-keep");
         std::fs::write(dir.join(DLL), "now").unwrap();

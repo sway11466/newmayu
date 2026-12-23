@@ -1359,6 +1359,15 @@ mod tests {
     }
 
     #[test]
+    fn monitor_moved_brings_back_a_window_sticking_out_to_the_left_and_top() {
+        // &WindowMonitorTo(current, 1)
+        let cur = rect(0, 0, 1920, 1040);
+        let target = rect(1920, 0, 3840, 1040);
+        let rc = rect(-100, -50, 700, 550);
+        assert_eq!(monitor_moved(&rc, &cur, &target, true), (1920, 0, 800, 600));
+    }
+
+    #[test]
     fn move_adds_the_offset_to_the_position() {
         // &WindowMove(16, -8)
         assert_eq!(

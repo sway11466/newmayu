@@ -441,6 +441,44 @@ mod tests {
     }
 
     #[test]
+    fn select_by_name_selects_the_entry_with_that_name() {
+        // &LoadSetting("b")
+        let ini = Ini::at(
+            std::env::temp_dir().join(format!("newmayu-ini-select-{}.ini", std::process::id())),
+        );
+        let e = |n: &str| Entry {
+            name: n.to_string(),
+            ..Entry::default()
+        };
+        assert!(ini.write_entries(&[e("a"), e("b"), e("c")]));
+        let selected = ini.select_by_name("b");
+        let index = ini.index();
+        let _ = std::fs::remove_file(ini.path());
+        assert!(selected);
+        assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn select_by_name_refuses_an_unknown_name() {
+        // &LoadSetting("zz")
+        let ini = Ini::at(std::env::temp_dir().join(format!(
+            "newmayu-ini-select-none-{}.ini",
+            std::process::id()
+        )));
+        let e = |n: &str| Entry {
+            name: n.to_string(),
+            ..Entry::default()
+        };
+        assert!(ini.write_entries(&[e("a"), e("b"), e("c")]));
+        assert!(ini.set_index(2));
+        let selected = ini.select_by_name("zz");
+        let index = ini.index();
+        let _ = std::fs::remove_file(ini.path());
+        assert!(!selected);
+        assert_eq!(index, 2);
+    }
+
+    #[test]
     fn check_update_is_off_when_unwritten() {
         let ini = Ini::at(
             std::env::temp_dir().join(format!("newmayu-ini-update-off-{}.ini", std::process::id())),

@@ -1173,6 +1173,7 @@ window App /app\\.exe/ : KeymapApp
         let l = load("def subst *A = *B\nkeymap Global\n key C-s = C-f\n");
         let rows = rows_with(l.doc(), l.id("Global"), Tab::Shortcut, true);
         assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].lhs, "C-S");
     }
 
     #[test]
@@ -1653,6 +1654,70 @@ window App /app/ : Global
         let row = l.row("Global", Tab::Swap, "A");
         let out = update(l.doc(), KeymapId(0), Tab::Swap, &row, "F", "入替").unwrap();
         assert!(body_after(out).starts_with("def subst *A = *F  # 入替\n"));
+    }
+
+    #[test]
+    fn updating_a_swap_to_a_modifier_key_rewrites_mod_too() {
+        let l = load(SWAP);
+        let row = l.row("Global", Tab::Swap, "F3");
+        let out = update(l.doc(), KeymapId(0), Tab::Swap, &row, "LAlt", "").unwrap();
+        assert_eq!(
+            body_after(out),
+            format!(
+                "def subst *A = *B  # 入替
+keymap Global
+ mod alt += 無変換
+ key *無変換 = *LAlt
+ key C-s = C-f
+window App /app/ : Global
+
+{MARKER}
+keymap Global
+ mod alt += F3
+ key *F3 = *LAlt
+"
+            )
+        );
+    }
+
+    #[test]
+    fn def_subst_cannot_be_added_in_an_app() {
+        let l = load(SWAP);
+        let out = add(
+            l.doc(),
+            l.id("App"),
+            Tab::Swap,
+            "F",
+            "K",
+            "",
+            Method::Subst,
+            false,
+        );
+        assert_eq!(
+            out,
+            Err(EditError::Message("def subst は全体だけ".to_string()))
+        );
+    }
+
+    #[test]
+    fn three_strokes_are_refused() {
+        let l = load("keymap Global\n");
+        let out = add(
+            l.doc(),
+            KeymapId(0),
+            Tab::Shortcut,
+            "C-x k f",
+            "F3",
+            "",
+            Method::Keymap,
+            false,
+        );
+        assert_eq!(
+            out,
+            Err(EditError::Message(
+                "画面で作れるのは 2 ストロークまで".to_string()
+            ))
+        );
     }
 
     #[test]
