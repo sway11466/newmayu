@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   newmayu のインストーラー（WiX v7）。作り方は doc/release.md。
-  変数: Version（Cargo.toml の版）、BinDir（newmayu.exe と newmayu_hook.dll のあるフォルダ）
+  変数: Version（Cargo.toml の版）、BinDir（newmayu.exe・newmayu_hook.dll・newmayu_setup.dll のあるフォルダ）
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">

@@ -5,7 +5,8 @@
 //! - 自動の確認（起動したときと、その後 24 時間ごと）と、新しい版の通知・押されたボタンの処理
 //! - 配り方の見分け（Windows Installer の記録）と、新しい版の添付ファイルを落としてハッシュ値を照合する
 //! - zip 版の入れ替え（tar.exe で展開して置く）と、入れ替えた後の再起動
-//! - インストーラー版の入れ替え（落とした MSI を msiexec で黙って入れる）
+//! - インストーラー版の入れ替え（落とした MSI を msiexec で黙って入れる）。インストーラーに
+//!   終わらされて結果を見られなかった失敗は、次に起動したときに通知する
 //!
 //! どれを選ぶか・合うかの判断は [`crate::update`]。
 
@@ -481,7 +482,8 @@ pub fn update_and_restart(current: &Version) -> Result<Version, String> {
     }
 }
 
-/// 落とした MSI と msiexec のログを置くフォルダ。
+/// 入れ替えの作業に使うフォルダ。落とした zip・MSI、zip の展開先、msiexec のログ、
+/// [`INSTALLING`] を置く。
 fn work_dir() -> PathBuf {
     std::env::temp_dir().join("newmayu-update")
 }
