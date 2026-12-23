@@ -3999,4 +3999,60 @@ mod tests {
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
         assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
     }
+
+    #[test]
+    fn output_key_presses_its_modifier_and_restores_it() {
+        // key A = C-B
+        let (config, mut global) = base();
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key_with(B, ModSpec::none().with(BasicMod::Control))],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // Control を押してから B を押す
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(L_CONTROL), Output::Press(B)]
+        );
+        // B を離し、押した Control を戻す
+        assert_eq!(
+            feed(&mut e, Input::up(A)),
+            vec![Output::Release(B), Output::Release(L_CONTROL)]
+        );
+    }
+
+    #[test]
+    fn d_and_u_on_output_keys_press_and_release_separately() {
+        // key A = D-B H U-B
+        let (config, mut global) = base();
+        let edge_key = |key, edge| Action::Key {
+            key,
+            mods: ModSpec::none(),
+            edge,
+            locks: LockSpec::any(),
+        };
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![
+                edge_key(B, EdgeSpec::Down),
+                Action::key(H),
+                edge_key(B, EdgeSpec::Up),
+            ],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // D-B は押すだけ。U-B は A を離すまで出ない
+        assert_eq!(
+            feed(&mut e, Input::down(A)),
+            vec![Output::Press(B), Output::Press(H), Output::Release(H)]
+        );
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+    }
 }
