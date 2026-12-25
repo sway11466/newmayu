@@ -452,6 +452,13 @@ mod tests {
     }
 
     #[test]
+    fn hook_does_nothing_without_mouse_event() {
+        // def option mouse-event が無い
+        assert_eq!(hook(WM_LBUTTONDOWN, 0, (0, 0)), (vec![], false));
+        assert_eq!(move_action(WM_MOUSEMOVE, (9, 9)), MoveAction::Pass);
+    }
+
+    #[test]
     fn only_a_single_e1_scan_code_is_a_mouse_key() {
         use crate::model::ScanCode;
         assert_eq!(code_of(key(L_BUTTON)), Some(L_BUTTON));

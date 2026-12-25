@@ -413,6 +413,61 @@ mod tests {
     }
 
     #[test]
+    fn subst_to_a_key_with_a_modifier_is_marked() {
+        // def subst *A = S-*B
+        let c = load("def subst *A = S-*B");
+
+        let v = view(&c, GLOBAL, A);
+
+        assert_eq!(
+            v,
+            KeyView {
+                shown: Shown::Marked("S-B".into()),
+                origin: Some(Origin::Subst)
+            }
+        );
+    }
+
+    #[test]
+    fn swap_written_with_asterisks_shows_that_key() {
+        // key *A = *B
+        let c = load("key *A = *B");
+
+        let v = view(&c, GLOBAL, A);
+
+        assert_eq!(
+            v,
+            KeyView {
+                shown: Shown::Key("B".into()),
+                origin: Some(Origin::Keymap(GLOBAL))
+            }
+        );
+    }
+
+    #[test]
+    fn default_in_a_window_keymap_hides_the_parent_assignment() {
+        // key A = B
+        // window Note /notepad/ : Global
+        //  key A = &Default
+        let c = load(
+            "key A = B
+window Note /notepad/ : Global
+ key A = &Default",
+        );
+        let note = id_of(&c, "Note");
+
+        let v = view(&c, note, A);
+
+        assert_eq!(
+            v,
+            KeyView {
+                shown: Shown::Itself,
+                origin: None
+            }
+        );
+    }
+
+    #[test]
     fn selectable_keymaps_are_global_and_window_ones() {
         // keymap Sub
         // window Note /notepad/ : Global
