@@ -1339,6 +1339,25 @@ mod tests {
         assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
     }
 
+    #[test]
+    fn key_repeat_outputs_a_press_each_time() {
+        let (config, mut global) = base();
+        // key A = B
+        global.assign(
+            A,
+            ModSpec::none(),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(B)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        // キーリピートの押しでも、もう一度押しを出す
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(B)]);
+    }
+
     /// `def key Pause = E1-0x1d 0x45`
     fn pause() -> Key {
         Key::from_codes(&[
@@ -1636,6 +1655,56 @@ mod tests {
     }
 
     #[test]
+    fn modifier_released_for_an_output_is_pressed_again_for_the_next_key() {
+        let (config, mut global) = base();
+        // key C-H = BackSpace
+        global.assign(
+            H,
+            ModSpec::none().with(BasicMod::Control),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(BACK_SPACE)],
+        );
+        let mut e = engine(config, vec![global]);
+        // C-H で BackSpace を出すとき、OS 側の Control は離される
+        feed(&mut e, Input::down(L_CONTROL));
+        feed(&mut e, Input::down(H));
+        feed(&mut e, Input::up(H));
+
+        // Control は押したままなので、次のキーの前に OS 側でも押し直す
+        assert_eq!(
+            feed(&mut e, Input::down(F)),
+            vec![Output::Press(L_CONTROL), Output::Press(F)]
+        );
+    }
+
+    #[test]
+    fn held_key_is_released_even_if_its_modifier_was_released_first() {
+        let (config, mut global) = base();
+        // key C-H = BackSpace
+        global.assign(
+            H,
+            ModSpec::none().with(BasicMod::Control),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key(BACK_SPACE)],
+        );
+        let mut e = engine(config, vec![global]);
+        // F を押したままにして、全キー解放時の後始末で離されないようにする
+        feed(&mut e, Input::down(F));
+        feed(&mut e, Input::down(L_CONTROL));
+        feed(&mut e, Input::down(H));
+
+        // H より先に Control を離す（OS 側の Control は BackSpace の前に離してある）
+        assert_eq!(feed(&mut e, Input::up(L_CONTROL)), vec![]);
+        // H の離しは C-H でなくなっているが、押したときに出した BackSpace を離す
+        assert_eq!(
+            feed(&mut e, Input::up(H)),
+            vec![Output::Release(BACK_SPACE)]
+        );
+    }
+
+    #[test]
     fn capslock_as_control() {
         let (config, mut global) = base();
         // mod control += CapsLock
@@ -1801,6 +1870,68 @@ mod tests {
     }
 
     #[test]
+    fn releasing_windows_just_pressed_inserts_shift() {
+        const L_SHIFT: Key = Key::plain(0x2a);
+        // def mod Windows = LWin / def mod Shift = LShift / key W-X = ~W-*H
+        let (mut config, mut global) = base();
+        config.keys.push(L_SHIFT);
+        config.def_mod(BasicMod::Windows, [L_WIN]);
+        config.def_mod(BasicMod::Shift, [L_SHIFT]);
+        global.add_mod_key(BasicMod::Windows, L_WIN);
+        global.add_mod_key(BasicMod::Shift, L_SHIFT);
+        global.assign(
+            X,
+            ModSpec::none().with(BasicMod::Windows),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key_with(H, ModSpec::any().without(BasicMod::Windows))],
+        );
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![Output::Press(L_WIN)]);
+        // 最後に出したのが Windows の押しなので、Windows を離す前に Shift を押して離す
+        assert_eq!(
+            feed(&mut e, Input::down(X)),
+            vec![
+                Output::Press(L_SHIFT),
+                Output::Release(L_SHIFT),
+                Output::Release(L_WIN),
+                Output::Press(H)
+            ]
+        );
+    }
+
+    #[test]
+    fn releasing_alt_just_pressed_inserts_control_when_shift_is_not_defined() {
+        const L_ALT: Key = Key::plain(0x38);
+        // def mod Alt = LAlt（def mod Shift は無い） / key A-X = ~A-*H
+        let (mut config, mut global) = base();
+        config.keys.push(L_ALT);
+        config.def_mod(BasicMod::Alt, [L_ALT]);
+        global.add_mod_key(BasicMod::Alt, L_ALT);
+        global.assign(
+            X,
+            ModSpec::none().with(BasicMod::Alt),
+            EdgeSpec::Both,
+            LockSpec::any(),
+            vec![Action::key_with(H, ModSpec::any().without(BasicMod::Alt))],
+        );
+        let mut e = engine(config, vec![global]);
+
+        assert_eq!(feed(&mut e, Input::down(L_ALT)), vec![Output::Press(L_ALT)]);
+        // Shift が定義に無いので、Alt を離す前に Control を押して離す
+        assert_eq!(
+            feed(&mut e, Input::down(X)),
+            vec![
+                Output::Press(L_CONTROL),
+                Output::Release(L_CONTROL),
+                Output::Release(L_ALT),
+                Output::Press(H)
+            ]
+        );
+    }
+
+    #[test]
     fn edit_next_modifier_adds_modifier_to_next_key() {
         let mut e = escape_to_meta();
         assert_eq!(feed(&mut e, Input::down(B)), vec![]);
@@ -1824,9 +1955,68 @@ mod tests {
         // 先に B で修飾を付ける設定を入れても、&Prefix だけのキーはそれを消す
         feed(&mut e, Input::down(B));
         feed(&mut e, Input::up(B));
+        // B のプレフィックスを F で終わらせる（A が B の「次の 1 キー」として使われないように）
+        tap(&mut e, F);
         feed(&mut e, Input::down(A));
         feed(&mut e, Input::up(A));
         assert_eq!(feed(&mut e, Input::down(X)), vec![Output::Press(X)]);
+    }
+
+    #[test]
+    fn edit_next_modifier_alone_applies_to_the_next_key_only() {
+        // key B = &EditNextModifier(C-) / key C-A = H
+        let (config, mut global) = base();
+        let (both, any) = (EdgeSpec::Both, LockSpec::any());
+        let ctrl = ModSpec::any().with(BasicMod::Control);
+        global.assign(
+            B,
+            ModSpec::none(),
+            both,
+            any,
+            vec![Action::EditNextModifier(ctrl, any)],
+        );
+        global.assign(
+            A,
+            ModSpec::none().with(BasicMod::Control),
+            both,
+            any,
+            vec![Action::key(H)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        tap(&mut e, B);
+        // 次の A は C-A として引かれる
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
+        assert_eq!(feed(&mut e, Input::up(A)), vec![Output::Release(H)]);
+        // その次の A には修飾が付かない
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn edit_next_modifier_with_a_lock_looks_up_the_next_key_with_that_lock() {
+        // key B = &EditNextModifier(IL-) / key IL-A = H
+        let (config, mut global) = base();
+        let (none, both) = (ModSpec::none(), EdgeSpec::Both);
+        let ime_on = LockSpec::any().with(LockMod::ImeLock);
+        global.assign(
+            B,
+            none,
+            both,
+            LockSpec::any(),
+            vec![Action::EditNextModifier(ModSpec::any(), ime_on)],
+        );
+        global.assign(
+            A,
+            none,
+            both,
+            LockSpec::assign_default().with(LockMod::ImeLock),
+            vec![Action::key(H)],
+        );
+        let mut e = engine(config, vec![global]);
+
+        // IME はオフのまま。次の A は IL-A として引かれる
+        tap(&mut e, B);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(H)]);
     }
 
     #[test]
@@ -1844,6 +2034,30 @@ mod tests {
         assert_eq!(out[3], vec![Output::Press(R_CONTROL)]);
         assert_eq!(out[4], vec![Output::Release(L_CONTROL)]);
         assert_eq!(out[5], vec![Output::Release(R_CONTROL), Output::Press(H)]);
+    }
+
+    #[test]
+    fn one_shot_modifier_in_prefix_is_true_modifier() {
+        // mod win = !!LWin
+        // keymap Global: key X = &Prefix(Sub)
+        // keymap Sub : Global: key F = Right
+        let (config, mut global) = one_shot_win();
+        let (none, both, any) = (ModSpec::none(), EdgeSpec::Both, LockSpec::any());
+        let sub = KeymapId(1);
+        global.assign(X, none, both, any, vec![Action::Prefix(sub, true)]);
+        let mut s = Keymap::new("Sub", Some(GLOBAL));
+        s.add_mod_key(BasicMod::Control, L_CONTROL);
+        s.add_mod_key(BasicMod::Control, R_CONTROL);
+        s.add_one_shot_mod_key(BasicMod::Windows, L_WIN);
+        s.assign(F, none, both, any, vec![Action::key(RIGHT)]);
+        let mut e = engine(config, vec![global, s]);
+        tap(&mut e, X);
+
+        // プレフィックスの間は、`!!` の LWin を単独で押して離しても LWin を出さない
+        assert_eq!(feed(&mut e, Input::down(L_WIN)), vec![]);
+        assert_eq!(feed(&mut e, Input::up(L_WIN)), vec![]);
+        // プレフィックスは続いていて、次の 1 キーは Sub で引かれる
+        assert_eq!(feed(&mut e, Input::down(F)), vec![Output::Press(RIGHT)]);
     }
 
     #[test]
@@ -2291,6 +2505,18 @@ mod tests {
     }
 
     #[test]
+    fn mmin_follows_the_mdi_show_state() {
+        // key MMIN-A = B
+        let (config, mut global) = base();
+        let d = LockSpec::assign_default().with(LockMod::MdiMinimized);
+        global.assign(A, ModSpec::none(), EdgeSpec::Both, d, vec![Action::key(B)]);
+        let mut e = engine(config, vec![global]);
+
+        e.set_mdi_show(false, true);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
     fn set_focus_tells_whether_the_window_changed() {
         let (config, global) = base();
         let mut e = engine(config, vec![global]);
@@ -2444,11 +2670,11 @@ mod tests {
     #[test]
     fn default_action_passes_the_physical_key_through() {
         let (mut config, mut global) = base();
-        // key A = B / key C-A = &Default
-        // 同じキーマップで C-A を &Default にすると、A→B を通らず A がそのまま出る
+        // key *A = B / key C-A = &Default
+        // 同じキーマップで C-A を &Default にすると、*A→B を通らず A がそのまま出る
         global.assign(
             A,
-            ModSpec::none(),
+            ModSpec::any(),
             EdgeSpec::Both,
             LockSpec::any(),
             vec![Action::key(B)],
@@ -3289,7 +3515,7 @@ mod tests {
     fn keymap_default_actions() {
         let (config, mut global) = base();
         let any = LockSpec::any();
-        // keymap KeymapDefault = &Default
+        // keymap KeymapDefault : Global = &Default
         // keymap Global: key A = B / key X = &Prefix(KeymapDefault)
         global.assign(
             A,
@@ -3306,13 +3532,13 @@ mod tests {
             any,
             vec![Action::Prefix(kd, true)],
         );
-        let mut keymap_default = Keymap::new("KeymapDefault", None);
+        let mut keymap_default = Keymap::new("KeymapDefault", Some(GLOBAL));
         keymap_default.default_actions = vec![Action::Default];
         let mut e = engine(config, vec![global, keymap_default]);
 
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
         feed(&mut e, Input::up(A));
-        // X の次の 1 キーは KeymapDefault で解決: 親が無くても &Default で素通し
+        // X の次の 1 キーは KeymapDefault で解決: 親 Global の A = B へ行かず、&Default で素通し
         assert_eq!(feed(&mut e, Input::down(X)), vec![]);
         feed(&mut e, Input::up(X));
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
@@ -3979,6 +4205,44 @@ mod tests {
         let mut e = engine(config, vec![global]);
 
         feed(&mut e, Input::down(X));
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
+    }
+
+    #[test]
+    fn mod_of_a_window_keymap_works_in_that_window() {
+        // keymap Global: key M0-A = B
+        // window W /w\.exe/ : Global: mod mod0 = !X
+        let (config, mut global) = base();
+        assign_mod0_a_to_b(&mut global);
+        let mut w = Keymap::new("W", Some(GLOBAL));
+        w.window = Some(WindowMatch::new("w\\.exe", None, WindowOp::And).unwrap());
+        w.add_mod_key(BasicMod::Control, L_CONTROL);
+        w.add_mod_key(BasicMod::Control, R_CONTROL);
+        w.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        let mut e = engine(config, vec![global, w]);
+
+        e.set_focus(1, "w.exe:Edit", "");
+
+        // W の窓では X が M0 で、親 Global の M0-A が当たる
+        assert_eq!(feed(&mut e, Input::down(X)), vec![]);
+        assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(B)]);
+    }
+
+    #[test]
+    fn mod_of_a_window_keymap_does_not_work_in_other_windows() {
+        // keymap Global: key M0-A = B
+        // window W /w\.exe/ : Global: mod mod0 = !X
+        let (config, mut global) = base();
+        assign_mod0_a_to_b(&mut global);
+        let mut w = Keymap::new("W", Some(GLOBAL));
+        w.window = Some(WindowMatch::new("w\\.exe", None, WindowOp::And).unwrap());
+        w.add_mod_key(BasicMod::Control, L_CONTROL);
+        w.add_mod_key(BasicMod::Control, R_CONTROL);
+        w.add_mod_key_as(BasicMod::Mod0, X, ModMode::True);
+        let mut e = engine(config, vec![global, w]);
+
+        // W に一致しない窓では X はただのキーで、M0-A は当たらない
+        assert_eq!(feed(&mut e, Input::down(X)), vec![Output::Press(X)]);
         assert_eq!(feed(&mut e, Input::down(A)), vec![Output::Press(A)]);
     }
 
