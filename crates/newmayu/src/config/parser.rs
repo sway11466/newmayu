@@ -2810,6 +2810,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn keys_lined_up_on_the_left_share_the_action() {
+        // key C-A S-H = B
+        let c = load_ok("key C-A S-H = B");
+        let g = global(&c);
+        assert_eq!(only(g, A).mods, base().with(BasicMod::Control));
+        assert_eq!(only(g, A).actions, vec![Action::key_with(B, base())]);
+        assert_eq!(only(g, H).mods, base().with(BasicMod::Shift));
+        assert_eq!(only(g, H).actions, vec![Action::key_with(B, base())]);
+    }
+
+    #[test]
+    fn statement_keyword_ignores_case() {
+        // KEY A = B
+        let c = load_ok("KEY A = B");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::key_with(B, base())]
+        );
+    }
+
+    #[test]
+    fn modifier_prefix_ignores_case() {
+        // key c-a = b
+        let c = load_ok("key c-a = b");
+        assert_eq!(only(global(&c), A).mods, base().with(BasicMod::Control));
+    }
+
     // ---- 修飾 ---------------------------------------------------------------
 
     const MODIFIERS: &str = "key C-S-A = B
@@ -3287,42 +3315,50 @@ keymap Sub : Global",
 
     #[test]
     fn if_reads_the_block_when_the_symbol_is_defined() {
+        // define KBD109 / if ( KBD109 ) / key A = B
         assert!(if_keys().contains(&A));
     }
 
     #[test]
     fn nested_else_is_read_when_the_nested_if_is_false() {
+        // if ( !KBD109 ) / key H = B / else / key H = A / endif
         let c = load_ok(IF_SRC);
         assert_eq!(only(global(&c), H).actions[0], Action::key_with(A, base()));
     }
 
     #[test]
     fn else_is_skipped_when_the_if_is_true() {
+        // if ( KBD109 ) / … / else / key Space = B / endif
         assert!(!if_keys().contains(&SPACE), "else 側は読まない");
     }
 
     #[test]
     fn one_line_if_is_skipped_when_false() {
+        // if ( KBD104 ) key BackSpace = B
         assert!(!if_keys().contains(&BS), "1 行 if は条件が偽なら読まない");
     }
 
     #[test]
     fn and_is_true_when_both_are_true() {
+        // if ( KBD109 ) and ( ! KBD104 ) / key LShift = B / endif
         assert!(if_keys().contains(&LSHIFT), "and で両方真");
     }
 
     #[test]
     fn and_is_false_when_one_is_false() {
+        // if ( KBD104 ) and ( KBD109 ) / key RShift = B
         assert!(!if_keys().contains(&RSHIFT), "and で片方偽");
     }
 
     #[test]
     fn elseif_is_read_when_the_if_is_false() {
+        // if ( KBD104 ) and ( KBD109 ) / … / elseif ( KBD109 ) / key LControl = B / endif
         assert!(if_keys().contains(&LCONTROL), "elseif");
     }
 
     #[test]
     fn define_in_a_skipped_block_has_no_effect() {
+        // if ( KBD104 ) and ( KBD109 ) / define KBD104 / … / endif / if ( KBD104 ) / key RControl = B / endif
         assert!(
             !if_keys().contains(&RCONTROL),
             "読まない区間の define は効かない"
@@ -3331,6 +3367,7 @@ keymap Sub : Global",
 
     #[test]
     fn statements_after_endif_are_read() {
+        // endif / key LAlt = B
         assert!(if_keys().contains(&LALT), "endif の後は読む");
     }
 
@@ -3351,6 +3388,25 @@ keymap Sub : Global",
         let e = load_str("if ( KBD109 )\ndefine FOO\n", "test", Path::new(".")).unwrap_err();
         assert!(e.message.contains("`endif` の無い `if`"), "{e}");
         assert_eq!((e.file.as_str(), e.line), ("test", 3));
+    }
+
+    #[test]
+    fn one_line_if_is_read_when_true() {
+        // define X / if ( X ) key A = B / key H = B
+        let c = load_ok("define X\nif ( X ) key A = B\nkey H = B");
+        let g = global(&c);
+        assert_eq!(only(g, A).actions, vec![Action::key_with(B, base())]);
+        assert_eq!(only(g, H).actions, vec![Action::key_with(B, base())]);
+    }
+
+    #[test]
+    fn defined_symbol_ignores_case() {
+        // define kbd109 / if ( KBD109 ) / key A = B / endif
+        let c = load_ok("define kbd109\nif ( KBD109 )\nkey A = B\nendif");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::key_with(B, base())]
+        );
     }
 
     #[test]
@@ -3554,6 +3610,13 @@ keymap Sub : Global",
         // keymap2 Sub : Global = &KeymapParent
         let c = load_ok(WINDOW_SRC);
         assert_eq!(named(&c, "Sub").default_actions, vec![Action::KeymapParent]);
+    }
+
+    #[test]
+    fn keymap2_reads_a_default_action_other_than_keymap_parent() {
+        // keymap2 K : Global = &Default
+        let c = load_ok("keymap2 K : Global = &Default");
+        assert_eq!(named(&c, "K").default_actions, vec![Action::Default]);
     }
 
     #[test]
@@ -3801,6 +3864,37 @@ keymap Sub : Global",
     }
 
     #[test]
+    fn window_move_to_reads_every_gravity_name() {
+        // key A = &WindowMoveTo(C, 1, 2) &WindowMoveTo(N, 1, 2) &WindowMoveTo(E, 1, 2) &WindowMoveTo(W, 1, 2) \
+        //         &WindowMoveTo(S, 1, 2) &WindowMoveTo(NW, 1, 2) &WindowMoveTo(SW, 1, 2) &WindowMoveTo(SE, 1, 2)
+        let c = load_ok(concat!(
+            "key A = &WindowMoveTo(C, 1, 2) &WindowMoveTo(N, 1, 2) &WindowMoveTo(E, 1, 2) &WindowMoveTo(W, 1, 2) \\\n",
+            "        &WindowMoveTo(S, 1, 2) &WindowMoveTo(NW, 1, 2) &WindowMoveTo(SW, 1, 2) &WindowMoveTo(SE, 1, 2)\n",
+        ));
+        let to = |gravity| {
+            Action::Func(Func::WindowMoveTo {
+                gravity,
+                dx: 1,
+                dy: 2,
+                target: Target::Overlapped,
+            })
+        };
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![
+                to(Gravity::Center),
+                to(Gravity::North),
+                to(Gravity::East),
+                to(Gravity::West),
+                to(Gravity::South),
+                to(Gravity::NorthWest),
+                to(Gravity::SouthWest),
+                to(Gravity::SouthEast),
+            ]
+        );
+    }
+
+    #[test]
     fn ignore_and_undefined_are_read() {
         // key LControl = &Ignore &Undefined
         let c = load_ok(WINFUNC_SRC);
@@ -3928,6 +4022,13 @@ keymap Sub : Global",
         // key A = &KeymapWindow
         let c = load_ok("key A = &KeymapWindow");
         assert_eq!(only(global(&c), A).actions, vec![Action::KeymapWindow]);
+    }
+
+    #[test]
+    fn other_window_class_is_read() {
+        // key A = &OtherWindowClass
+        let c = load_ok("key A = &OtherWindowClass");
+        assert_eq!(only(global(&c), A).actions, vec![Action::OtherWindowClass]);
     }
 
     #[test]
@@ -5014,6 +5115,36 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
+    fn post_message_reads_the_parent_window_target() {
+        // key A = &PostMessage(ToParentWindow, 16, 0, 0)
+        let c = load_ok("key A = &PostMessage(ToParentWindow, 16, 0, 0)");
+        assert_eq!(
+            only(global(&c), A).actions,
+            vec![Action::Func(Func::PostMessage {
+                to: ToWindow::Parent,
+                message: 16,
+                wparam: 0,
+                lparam: 0
+            })]
+        );
+    }
+
+    #[test]
+    fn post_message_reads_the_overlapped_window_target() {
+        // key B = &PostMessage(ToOverlappedWindow, 16, 0, 0)
+        let c = load_ok("key B = &PostMessage(ToOverlappedWindow, 16, 0, 0)");
+        assert_eq!(
+            only(global(&c), B).actions,
+            vec![Action::Func(Func::PostMessage {
+                to: ToWindow::Overlapped,
+                message: 16,
+                wparam: 0,
+                lparam: 0
+            })]
+        );
+    }
+
+    #[test]
     fn post_message_target_can_be_a_number() {
         let c = load_ok(concat!(
             "key A = &PostMessage(3, 16, 0, 0) &PostMessage(2, 16, 0, 0) &PostMessage(1, 16, 0, 0) \\\n",
@@ -5493,9 +5624,28 @@ key A = &Prefix(Sub, yes)"
     }
 
     #[test]
+    fn def_key_reads_names_in_parentheses() {
+        // def key ( Foo Bar ) = 0x01 / key bar = B
+        let c = load_ok("def key ( Foo Bar ) = 0x01\nkey bar = B");
+        assert_eq!(
+            only(global(&c), Key::plain(0x01)).actions,
+            vec![Action::key_with(B, base())]
+        );
+    }
+
+    #[test]
     fn def_key_reads_up_to_four_scan_codes() {
+        // def key Foo = 0x01 0x02 0x03 0x04
         // yamy と同じく最大 4 個
-        load_ok("def key Foo = 0x01 0x02 0x03 0x04");
+        let c = load_ok("def key Foo = 0x01 0x02 0x03 0x04");
+        let foo = Key::from_codes(&[
+            ScanCode::new(ScanPrefix::None, 0x01),
+            ScanCode::new(ScanPrefix::None, 0x02),
+            ScanCode::new(ScanPrefix::None, 0x03),
+            ScanCode::new(ScanPrefix::None, 0x04),
+        ])
+        .unwrap();
+        assert!(c.keys.contains(&foo));
     }
 
     #[test]
@@ -5702,12 +5852,12 @@ key A = &Prefix(Sub, yes)"
 
     #[test]
     fn default_modifiers_of_output_keys_can_be_changed() {
-        // `=` の右は、動作列のキーの既定になる
+        // key = *S- / key A = B
+        // `=` の右は、動作列のキーの既定になる（`key A = *S-B` と書いたのと同じ）
         let changed = load_ok("key = *S-\nkey A = B");
-        let written = load_ok("key A = *S-B");
         assert_eq!(
             only(global(&changed), A).actions,
-            only(global(&written), A).actions
+            vec![Action::key_with(B, base().dontcare(BasicMod::Shift))]
         );
         let plain = load_ok("key A = B");
         assert_ne!(
@@ -5853,7 +6003,28 @@ key A = &Prefix(Sub, yes)"
     #[test]
     fn keyseq_takes_il_and_ic() {
         // keyseq にも IL- IC- を書ける（出力には効かない）
-        load_ok("keyseq $X = IL-A\nkey B = $X");
+        // keyseq $X = IL-A / key B = $X
+        let c = load_ok("keyseq $X = IL-A\nkey B = $X");
+        assert_eq!(
+            only(global(&c), B).actions,
+            vec![Action::Key {
+                key: A,
+                mods: base(),
+                edge: EdgeSpec::Both,
+                locks: LockSpec::assign_default().with(LockMod::ImeLock),
+            }]
+        );
+        // keyseq $Y = IC-A / key H = $Y
+        let c = load_ok("keyseq $Y = IC-A\nkey H = $Y");
+        assert_eq!(
+            only(global(&c), H).actions,
+            vec![Action::Key {
+                key: A,
+                mods: base(),
+                edge: EdgeSpec::Both,
+                locks: LockSpec::assign_default().with(LockMod::ImeComp),
+            }]
+        );
     }
 
     #[test]
@@ -6149,7 +6320,11 @@ key A = &Prefix(Sub, yes)"
             assert!(locks.contains(&want));
         }
         // 書かなければ問わない
-        assert!(d.is_dontcare(LockMod::Touchpad) && d.is_dontcare(LockMod::TouchpadSticky));
+        let unwritten = only(global(&load_ok("key A = B")), A).locks;
+        assert!(
+            unwritten.is_dontcare(LockMod::Touchpad)
+                && unwritten.is_dontcare(LockMod::TouchpadSticky)
+        );
     }
 
     #[test]
