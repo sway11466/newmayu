@@ -18,7 +18,7 @@ yamy 側の正本は mayu のマニュアル（yamy リポジトリ `doc/CUSTOMI
 |---|---|---|---|
 | `include "ファイル"` | その場にファイルを挿入する。mayu はホームディレクトリ（設定で選んだ `.mayu` のあるフォルダ、`%HOME%`、`%HOMEDRIVE%%HOMEPATH%`、`%USERPROFILE%`、カレントディレクトリ、exe のあるフォルダ）を上から順に探す。yamy は exe のあるフォルダだけを探す | ○ | mayu の探し方に合わせる（yamy との違い：exe のあるフォルダより前に、ほかの 5 か所を探す） |
 | `define シンボル` | 条件分岐のシンボルを定義する。yamy では設定ダイアログと起動引数の `-Dシンボル` でも定義できる | ○ | |
-| `if ( [!] シンボル )` … `else` … `endif` | シンボルの有無で読む範囲を切り替える。`elseif` / `elsif` / `elif` / `or` が else-if、`and` が入れ子の if | ○ | |
+| `if ( [!] シンボル )` … `else` … `endif` | シンボルの有無で読む範囲を切り替える。`elseif` / `elsif` / `elif` / `or` が else-if、`and` が入れ子の if | ○ | 最初に条件が真になった枝だけを読む（yamy との違い：読んだ枝の 2 つ後ろの枝を読まない） |
 | `def key 名前… = [E0-\|E1-]スキャンコード…` | 物理キーを定義する。スキャンコードは複数並べられる（`def key Pause = E1-0x1d 0x45`）。定義に無いキーは捨てる（押しても何も出ない） | ○ | E1 のキー（Pause）は置き換えられない（yamy と同じ）。mayu はキーボードドライバ（mayud）から E1 付きのスキャンコードを受けていたので置き換えられた。yamy と newmayu は WH_KEYBOARD_LL で受け、E1 が届かない（実機では Pause が 0x45 と E0-0x45 で届いた）。yamy の readme は Scancode Map との併用を勧めている |
 | `def mod (shift\|alt\|control\|windows) = キー名…` | 物理モディファイヤキーを定義する。alt は meta / menu、control は ctrl、windows は win とも書ける | ○ | |
 | `def sync = スキャンコード` | `&Sync` で Windows に送るキー | ○ | |

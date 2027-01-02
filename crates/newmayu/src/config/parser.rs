@@ -284,6 +284,14 @@ struct KeymapBuild {
     mod_ops: [Vec<(ModOp, Option<Key>, ModMode)>; BasicMod::ALL.len()],
 }
 
+/// `if` の入れ子 1 つ分の段。
+struct IfLevel {
+    /// いまの枝を読むか。
+    reads: bool,
+    /// 同じ `if` の、いまより前の枝をもう読んだか。
+    read_before: bool,
+}
+
 struct Loader {
     /// `def key` で定義したキー。
     keys: Vec<Key>,
@@ -297,8 +305,8 @@ struct Loader {
     def_mods: [Vec<Key>; BasicMod::ALL.len()],
     /// `define` したシンボル（小文字化）。`if` の条件に使う。
     symbols: HashSet<String>,
-    /// 読んでいるファイルの `if` の入れ子ごとの「いま読むか」。yamy の `m_canReadStack`。
-    can_read: Vec<bool>,
+    /// 読んでいるファイルの `if` の入れ子ごとの段。yamy の `m_canReadStack`。
+    can_read: Vec<IfLevel>,
     /// `keyseq $名`（小文字化）→ 展開済みの動作列。
     keyseqs: HashMap<String, Vec<Action>>,
     /// `keyseq $名`（小文字化）→ 書かれた名前（`&DescribeBindings` 用）。
@@ -943,7 +951,7 @@ impl Loader {
             }
             _ => {}
         }
-        if self.can_read.last() == Some(&false) {
+        if !self.is_reading() {
             return Ok(());
         }
         match head_l.as_str() {
@@ -962,10 +970,18 @@ impl Loader {
 
     // ---- if / else / endif ----------------------------------------------
     //
-    // yamy と同じ仕組み。`if ( SYM )` は「いま読むか」を積み、`endif` で降ろす。
+    // `if ( SYM )` は「いま読むか」の段を積み、`endif` で降ろす。`else` と `elseif` は段を積み直す。
+    // 段は「前の枝をもう読んだか」も持ち、読んでいたら後ろの `elseif` と `else` は読まない。
+    // yamy は直前の枝を読んだかしか見ないので、読んだ枝の 2 つ後ろの枝も読む。
+    //
     // 同じ行に続く文（`if ( SYM ) key A = B`、`if ( A ) and ( B )`）は、その場で処理してから
     // 積んだ分を調整する: 続く文がさらに積んだら（`and`）それと合成して 1 段にまとめ、
     // 積まなかったら（`key`）1 行だけの if なので降ろす。
+
+    /// いま読む区間か。`if` の外は読む。
+    fn is_reading(&self) -> bool {
+        self.can_read.last().is_none_or(|level| level.reads)
+    }
 
     /// `if ( [!] SYMBOL ) [文]`
     fn load_if(&mut self, cur: &mut Cur, depth: usize) -> Result<()> {
@@ -981,8 +997,11 @@ impl Loader {
         let sym = self.name_of(t)?;
         self.expect_sym(cur, ")")?;
         let exists = self.symbols.contains(&lower(&sym));
-        let does_read = (exists != not) && self.can_read.last().copied().unwrap_or(true);
-        self.can_read.push(does_read);
+        let does_read = (exists != not) && self.is_reading();
+        self.can_read.push(IfLevel {
+            reads: does_read,
+            read_before: false,
+        });
         self.load_rest_of_if_line(cur, depth, does_read)
     }
 
@@ -994,9 +1013,13 @@ impl Loader {
         is_else_if: bool,
         word: &str,
     ) -> Result<()> {
-        let was_read = self.load_endif(word)?;
-        let does_read = !was_read && self.can_read.last().copied().unwrap_or(true);
-        self.can_read.push(does_read);
+        let prev = self.load_endif(word)?;
+        let read_before = prev.read_before || prev.reads;
+        let does_read = !read_before && self.is_reading();
+        self.can_read.push(IfLevel {
+            reads: does_read,
+            read_before,
+        });
         if is_else_if {
             // `elseif ( SYM )` は else の段の上に if を重ね、1 段にまとめる
             if cur.at_end() {
@@ -1009,10 +1032,10 @@ impl Loader {
         self.load_rest_of_if_line(cur, depth, does_read)
     }
 
-    /// `endif`。降ろした段の値を返す。
-    fn load_endif(&mut self, word: &str) -> Result<bool> {
+    /// `endif`。降ろした段を返す。
+    fn load_endif(&mut self, word: &str) -> Result<IfLevel> {
         match self.can_read.pop() {
-            Some(r) => Ok(r),
+            Some(level) => Ok(level),
             None => self.err(format!("対応する if の無い `{word}`")),
         }
     }
@@ -1029,9 +1052,9 @@ impl Loader {
     /// 同じ行の続きの文を処理した後の段の調整。`len` は続きを読む前の段数。
     fn merge_if_level(&mut self, len: usize, does_read: bool) -> Result<()> {
         if self.can_read.len() > len {
-            // 続きが `and ( SYM )` などで積んだ: 自分の段に合成する
-            let r = self.can_read.pop().unwrap_or(true);
-            self.can_read[len - 1] = r && does_read;
+            // 続きが `and ( SYM )` などで積んだ: 自分の段に合成する（`read_before` は自分の段のまま）
+            let r = self.can_read.pop().is_none_or(|level| level.reads);
+            self.can_read[len - 1].reads = r && does_read;
         } else if self.can_read.len() == len {
             // 続きが普通の文: 1 行だけの if なので降ろす
             self.can_read.pop();
@@ -3354,6 +3377,153 @@ keymap Sub : Global",
     fn elseif_is_read_when_the_if_is_false() {
         // if ( KBD104 ) and ( KBD109 ) / … / elseif ( KBD109 ) / key LControl = B / endif
         assert!(if_keys().contains(&LCONTROL), "elseif");
+    }
+
+    #[test]
+    fn else_is_skipped_when_the_if_before_an_elseif_is_true() {
+        // yamy は else も読む（yamy との違い）
+        let c = load_ok(
+            "define X
+             if ( X )
+               key A = B
+             elseif ( Y )
+               key H = B
+             else
+               key Space = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![A]);
+    }
+
+    #[test]
+    fn else_is_skipped_when_the_elseif_is_true() {
+        let c = load_ok(
+            "define Y
+             if ( X )
+               key A = B
+             elseif ( Y )
+               key H = B
+             else
+               key Space = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![H]);
+    }
+
+    #[test]
+    fn else_is_read_when_the_if_and_the_elseif_are_false() {
+        let c = load_ok(
+            "if ( X )
+               key A = B
+             elseif ( Y )
+               key H = B
+             else
+               key Space = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![SPACE]);
+    }
+
+    #[test]
+    fn second_elseif_is_skipped_when_the_if_is_true() {
+        // yamy は 2 つ目の elseif も読む（yamy との違い）
+        let c = load_ok(
+            "define X
+             define Z
+             if ( X )
+               key A = B
+             elseif ( Y )
+               key H = B
+             elseif ( Z )
+               key Space = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![A]);
+    }
+
+    #[test]
+    fn every_branch_after_the_read_one_is_skipped() {
+        let c = load_ok(
+            "define Y
+             define Z
+             if ( X )
+               key A = B
+             elseif ( Y )
+               key H = B
+             elseif ( Z )
+               key Space = B
+             elseif ( Z )
+               key BackSpace = B
+             else
+               key LShift = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![H]);
+    }
+
+    #[test]
+    fn second_or_is_skipped_when_the_if_is_true() {
+        let c = load_ok(
+            "define X
+             define Z
+             if ( X )
+               key A = B
+             or ( Y )
+               key H = B
+             or ( Z )
+               key Space = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![A]);
+    }
+
+    #[test]
+    fn else_is_read_when_the_and_and_the_elseif_are_false() {
+        // if の条件だけが真で and が偽なら、その枝は読んでいない
+        let c = load_ok(
+            "define X
+             if ( X ) and ( Y )
+               key A = B
+             elseif ( Z )
+               key H = B
+             else
+               key Space = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![SPACE]);
+    }
+
+    #[test]
+    fn one_line_else_is_skipped_when_the_if_before_an_elseif_is_true() {
+        // 1 行の else は endif が要らない
+        let c = load_ok(
+            "define X
+             if ( X )
+               key A = B
+             elseif ( Y )
+               key H = B
+             else key Space = B
+             key BackSpace = B",
+        );
+        assert_eq!(keys_of(global(&c)), vec![BS, A]);
+    }
+
+    #[test]
+    fn nested_if_does_not_change_which_outer_branch_is_read() {
+        let c = load_ok(
+            "define X
+             if ( X )
+               key A = B
+               if ( Y )
+                 key H = B
+               endif
+             elseif ( Y )
+               key Space = B
+             else
+               key BackSpace = B
+             endif",
+        );
+        assert_eq!(keys_of(global(&c)), vec![A]);
     }
 
     #[test]
