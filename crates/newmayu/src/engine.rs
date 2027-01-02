@@ -1884,7 +1884,10 @@ mod tests {
             ModSpec::none().with(BasicMod::Windows),
             EdgeSpec::Both,
             LockSpec::any(),
-            vec![Action::key_with(H, ModSpec::any().without(BasicMod::Windows))],
+            vec![Action::key_with(
+                H,
+                ModSpec::any().without(BasicMod::Windows),
+            )],
         );
         let mut e = engine(config, vec![global]);
 
